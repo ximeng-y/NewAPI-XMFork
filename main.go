@@ -338,6 +338,9 @@ func InitResources() error {
 	// 清理旧的磁盘缓存文件
 	common.CleanupOldCacheFiles()
 
+	// 按配置清理过期的失败请求存档
+	service.CleanupRequestArchivesOnStartup()
+
 	// Initialize SQL Database
 	err = model.InitLogDB()
 	if err != nil {

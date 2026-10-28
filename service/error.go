@@ -92,6 +92,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return
 	}
 	CloseResponseBodyGracefully(resp)
+	requestArchiveCollectorFromContext(ctx).recordUpstreamError(resp.StatusCode, resp.Header.Get("Content-Type"), responseBody)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)

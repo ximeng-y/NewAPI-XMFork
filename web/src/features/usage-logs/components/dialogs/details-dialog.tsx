@@ -41,6 +41,7 @@ import {
   Route,
   Settings2,
   AlertTriangle,
+  FolderOpen,
   Headphones,
   Monitor,
   Cloud,
@@ -52,6 +53,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -891,6 +893,30 @@ export function DetailsDialog(props: DetailsDialogProps) {
             variant='danger'
           >
             <p className='text-xs wrap-break-word'>{adminInfo.reject_reason}</p>
+          </DetailSection>
+        )}
+
+        {/* Failed-request archive (admin only) */}
+        {props.isAdmin && adminInfo?.request_archive_path && (
+          <DetailSection
+            icon={<FolderOpen className='size-3.5' aria-hidden='true' />}
+            label={t('Request Archive')}
+          >
+            <p className='mb-1 text-xs text-muted-foreground'>
+              {t(
+                'Server path holding request.body, the upstream error response and meta.json'
+              )}
+            </p>
+            <div className='flex min-w-0 items-start gap-1.5'>
+              <span className='min-w-0 flex-1 font-mono text-xs break-all sm:wrap-break-word'>
+                {adminInfo.request_archive_path}
+              </span>
+              <CopyButton
+                value={adminInfo.request_archive_path}
+                iconClassName='size-3'
+                className='h-5 w-5 p-0'
+              />
+            </div>
           </DetailSection>
         )}
 
