@@ -29,6 +29,7 @@ import type {
   GetLogStatsResponse,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  LowCacheRequestBodyData,
   TaskArtifactsResponse,
   UserInfo,
 } from './types'
@@ -173,6 +174,30 @@ const taskArtifactRequestConfig = {
   skipBusinessError: true,
   skipErrorHandler: true,
 } satisfies ApiRequestConfig
+
+/**
+ * Load one archived request body on demand. The body is never prefetched and
+ * never cached by the client; closing the dialog aborts the request.
+ */
+export async function getLowCacheRequestBody(
+  requestId: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<LowCacheRequestBodyData> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: LowCacheRequestBodyData
+  }>(`/api/log/request-body/${encodeURIComponent(requestId)}`, {
+    signal: options.signal,
+    // 每次打开弹窗都要独立请求：共享 in-flight promise 会让关闭时的一次中止影响另一次
+    disableDuplicate: true,
+  })
+  const payload = res.data
+  if (!payload?.success || !payload.data) {
+    throw new Error(payload?.message || 'Request body is unavailable')
+  }
+  return payload.data
+}
 
 export async function getTaskArtifacts(taskId: string) {
   const response = await api.get<TaskArtifactsResponse>(

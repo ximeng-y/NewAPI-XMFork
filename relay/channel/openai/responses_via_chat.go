@@ -35,6 +35,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	// 转换到 Responses 格式之前保留原生 Chat 缓存证据
+	info.ObserveOpenAIChatPayload(body)
+
 	info.ObserveResponseModel(chatResp.Model)
 	if responseID := helper.GetResponseID(c); responseID != "" {
 		chatResp.Id = responseID
@@ -156,6 +159,10 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 
 		info.ObserveResponseModel(chunk.Model)
+		if chunk.Usage != nil {
+			// 只有上游明确给出 usage 的 chunk 才取证，转换后的 Responses 事件不参与
+			info.ObserveOpenAIChatPayload(common.StringToByteSlice(data))
+		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {

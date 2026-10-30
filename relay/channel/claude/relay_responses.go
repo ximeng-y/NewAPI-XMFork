@@ -115,6 +115,10 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if claudeResponse.Type == "message_stop" {
 			info.StreamStatus.MarkCompleted()
 		}
+		if claudeResponse.Type == "message_start" || claudeResponse.Type == "message_delta" {
+			// 转换成 Responses SSE 之前取证原生 Claude usage
+			info.ObserveClaudePayload(common.StringToByteSlice(data))
+		}
 		if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 			info.ObserveResponseModel(claudeResponse.Message.Model)
 			info.UpstreamModelName = claudeResponse.Message.Model

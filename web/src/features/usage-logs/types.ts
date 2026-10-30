@@ -32,6 +32,59 @@ import type { UsageLog } from './data/schema'
  */
 export type LogCategory = 'common' | 'drawing' | 'task'
 
+/** Reliable cache diagnosis classes; unknown never means "no cache hit". */
+export type LowCacheClassification =
+  | 'zero_hit'
+  | 'low_hit'
+  | 'normal'
+  | 'unknown'
+
+/** Request body archive state, resolved by the server on every request. */
+export type LowCacheArchiveState =
+  | 'not_saved'
+  | 'pending'
+  | 'saved'
+  | 'expired'
+  | 'write_failed'
+
+export interface LowCacheArchiveInfo {
+  state: LowCacheArchiveState
+  reason?: string
+  ref?: string
+  original_body_bytes?: number
+  created_at?: number
+  expires_at?: number
+}
+
+export interface LowCacheLogInfo {
+  version: number
+  source?: string
+  cache_read_reported: boolean
+  input_tokens_total_known: boolean
+  input_tokens_total: number | null
+  cache_read_tokens: number | null
+  hit_rate_percent: number | null
+  classification: LowCacheClassification
+  threshold_percent: number
+  min_input_tokens: number
+  archive: LowCacheArchiveInfo
+}
+
+/** Response of GET /api/log/request-body/:request_id. */
+export interface LowCacheRequestBodyData {
+  request_id: string
+  classification: LowCacheClassification
+  input_tokens_total: number | null
+  cache_read_tokens: number | null
+  hit_rate_percent: number | null
+  created_at?: number
+  expires_at?: number
+  state: LowCacheArchiveState
+  reason?: string
+  original_body_bytes?: number
+  body?: string
+}
+
 // ============================================================================
 // Filter Types
 // ============================================================================
@@ -150,6 +203,9 @@ export interface LogOtherData {
     // Absolute server-side directory of the failed-request archive, written
     // only when REQUEST_ARCHIVE_ENABLED is on and the final attempt failed.
     request_archive_path?: string
+    // Reliable cache diagnosis of the upstream usage and, when sampled, the
+    // low cache-hit-rate request body archive state. Admin only.
+    low_cache?: LowCacheLogInfo
   }
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo

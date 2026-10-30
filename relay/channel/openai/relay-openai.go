@@ -181,6 +181,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	if containStreamUsage {
+		// 仅当上游明确给出 usage 时才取证；本地估算的 usage 不能当成原生证据
+		info.ObserveOpenAIChatPayload(common.StringToByteSlice(usageFrame))
+	}
+
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
@@ -282,6 +287,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
+
+	// 在 usage 补零／估算之前保留原生缓存证据
+	info.ObserveOpenAIChatPayload(responseBody)
 
 	info.ObserveResponseModel(simpleResponse.Model)
 	for _, choice := range simpleResponse.Choices {

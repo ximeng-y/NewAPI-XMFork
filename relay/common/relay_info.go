@@ -192,6 +192,9 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+	// CacheUsage 是本次 upstream 尝试在原生补零／估算／协议转换之前取得的缓存
+	// 读取证据，仅供低缓存留样判定使用。每次 retry 由 ResetCacheUsageEvidence 清空。
+	CacheUsage *CacheUsageEvidence
 	// VendorToolUsage reads the upstream's own billed tool counts from a raw
 	// response body (non-stream) or the raw terminal stream frame. The channel
 	// adaptor's Init sets it for upstreams whose usage extension names a billed
