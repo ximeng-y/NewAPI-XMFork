@@ -72,7 +72,10 @@ jobs:
     name: Frontend typecheck and test
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The suite takes 7.5-8 minutes when the shared runner is uncontended, and
+    # slows by about 1.4x when it is. The previous 10 minute limit killed runs
+    # that had no failing test, so keep enough headroom for that slowdown.
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web

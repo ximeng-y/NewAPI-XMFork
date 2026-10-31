@@ -147,6 +147,9 @@ export interface LogOtherData {
     // Reject / intercept reason (admin only)
     reject_reason?: string
     task_plugin?: TaskPluginInfo
+    // Absolute server-side directory of the failed-request archive, written
+    // only when REQUEST_ARCHIVE_ENABLED is on and the final attempt failed.
+    request_archive_path?: string
   }
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo

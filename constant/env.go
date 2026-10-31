@@ -16,6 +16,10 @@ var NotifyLimitCount int
 var NotificationLimitDurationMinute int
 var GenerateDefaultToken bool
 var ErrorLogEnabled bool
+var RequestArchiveEnabled bool
+var RequestArchiveDir string
+var RequestArchiveKeepDays int
+var RequestArchiveKeepCount int
 var TaskQueryLimit int
 var TaskTimeoutMinutes int
 var TaskPollMaxFailures = 20

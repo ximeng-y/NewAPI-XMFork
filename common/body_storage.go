@@ -122,6 +122,10 @@ type diskStorage struct {
 	size     int64
 	closed   int32
 	mu       sync.Mutex
+	// readers 是已打开且尚未关闭的独立 reader 数量。Windows 上打开的文件句柄
+	// 会阻止删除，因此文件删除推迟到存储关闭且最后一个 reader 也关闭之后。
+	readers int
+	removed bool
 }
 
 func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
@@ -216,10 +220,22 @@ func (d *diskStorage) Close() error {
 	defer d.mu.Unlock()
 	if atomic.CompareAndSwapInt32(&d.closed, 0, 1) {
 		d.file.Close()
-		os.Remove(d.filePath)
-		DecrementDiskFiles(d.size)
+		d.removeFileIfUnreferenced()
 	}
 	return nil
+}
+
+// removeFileIfUnreferenced 在没有任何独立 reader 持有句柄时删除缓存文件并扣减统计。
+// 删除失败（例如仍被其他句柄占用）时保留统计，等最后一个 reader 关闭时重试。
+func (d *diskStorage) removeFileIfUnreferenced() {
+	if d.removed || d.readers > 0 {
+		return
+	}
+	if err := os.Remove(d.filePath); err != nil && !os.IsNotExist(err) {
+		return
+	}
+	d.removed = true
+	DecrementDiskFiles(d.size)
 }
 
 func (d *diskStorage) Bytes() ([]byte, error) {
@@ -263,15 +279,42 @@ func (d *diskStorage) NewReader() (io.ReadCloser, error) {
 		return nil, ErrStorageClosed
 	}
 	// A separate file descriptor over the same cache file: an independent
-	// cursor at zero copy cost. Closing the returned reader closes only that
-	// descriptor; the storage keeps owning the primary descriptor and the
-	// file's lifetime. Readers opened before Close stay usable even after the
-	// file is unlinked, as the descriptor keeps the inode alive.
+	// cursor at zero copy cost. The descriptor keeps the file's inode alive
+	// after the storage unlinks it, so an outstanding reader stays usable
+	// across Close on Unix. On Windows an open handle blocks the delete, so
+	// the file removal and its accounting wait for this reader's Close.
 	file, err := os.Open(d.filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open body cache file for replay: %w", err)
 	}
-	return file, nil
+	d.readers++
+	return &diskStorageReader{storage: d, file: file}, nil
+}
+
+// diskStorageReader 是 diskStorage 的独立 reader；关闭时归还句柄并触发
+// 存储关闭后仍未完成的文件删除。
+type diskStorageReader struct {
+	storage *diskStorage
+	file    *os.File
+	once    sync.Once
+}
+
+func (r *diskStorageReader) Read(p []byte) (int, error) {
+	return r.file.Read(p)
+}
+
+func (r *diskStorageReader) Close() error {
+	var err error
+	r.once.Do(func() {
+		err = r.file.Close()
+		r.storage.mu.Lock()
+		r.storage.readers--
+		if atomic.LoadInt32(&r.storage.closed) == 1 {
+			r.storage.removeFileIfUnreferenced()
+		}
+		r.storage.mu.Unlock()
+	})
+	return err
 }
 
 func (d *diskStorage) Size() int64 {
