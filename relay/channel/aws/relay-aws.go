@@ -178,7 +178,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 	}
 }
 
-// registerAwsLowCacheSend 为 Bedrock Claude SDK 路径登记发送边界采集。这条路径
+// registerAwsLowCacheSend 为 Bedrock SDK 路径登记发送边界采集。这条路径
 // 绕过公共 HTTP，正文与模型 ID 以最终 SDK 请求为准。
 func registerAwsLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, modelID *string, body []byte) {
 	if info == nil || !info.LowCacheTextRequestInScope() || modelID == nil {

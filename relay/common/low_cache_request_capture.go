@@ -41,7 +41,7 @@ func (info *RelayInfo) SetLowCacheOutboundIdentity(model string) {
 }
 
 // SetLowCacheOutboundIdentityWithFormat 用于最终协议不是转换链末项的路径，
-// 例如 AWS Bedrock SDK 的 Claude 正文。
+// 例如 AWS Bedrock SDK 直接发送的正文。
 func (info *RelayInfo) SetLowCacheOutboundIdentityWithFormat(model string, format types.RelayFormat) {
 	if info == nil {
 		return
