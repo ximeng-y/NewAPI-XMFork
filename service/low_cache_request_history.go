@@ -684,6 +684,11 @@ func RegisterLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, finalURL 
 	if !settings.LowCacheArchiveEnabled || !common.LogConsumeEnabled {
 		return
 	}
+	// 近期 worker 未启动（例如 handler 测试直接构造路由）时没有写盘方与索引，
+	// 登记只会产生无人消费的 reader，直接跳过。
+	if lowCacheRecentQueue == nil {
+		return
+	}
 	// Gemini 的实际模型只存在于最终发送 URL
 	if info.GetFinalRequestRelayFormat() == types.RelayFormatGemini {
 		if model := relaycommon.LowCacheGeminiModelFromPath(finalURL); model != "" {
