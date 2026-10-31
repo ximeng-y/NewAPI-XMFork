@@ -10,9 +10,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// LowCacheFormatBedrockClaude 标识 AWS Bedrock Claude SDK 正文协议。它不是
-// relaykit 的协议类型，只用于低缓存诊断分组与展示。
-const LowCacheFormatBedrockClaude types.RelayFormat = "bedrock_claude"
+// LowCacheFormatBedrockSDK 标识 AWS Bedrock SDK 正文协议。它不是 relaykit 的
+// 协议类型，只用于低缓存诊断分组与展示。
+const LowCacheFormatBedrockSDK types.RelayFormat = "bedrock_sdk"
 
 // LowCacheDiagnosticInfo 是本请求在最终发送边界的诊断身份，仅供低缓存
 // 留样分组与展示使用。它不参与路由、计费、签名或请求正文，也不序列化到日志。
@@ -53,7 +53,7 @@ func (info *RelayInfo) SetLowCacheOutboundIdentityWithFormat(model string, forma
 }
 
 // LowCacheOutboundFormat 返回最终上游正文协议。Bedrock 等不走转换链末项的
-// 路径以登记时固定的协议为准，避免把 SDK 正文当成普通 Claude 正文。
+// 路径以登记时固定的协议为准，避免把 SDK 正文当成转换链末项协议。
 func (info *RelayInfo) LowCacheOutboundFormat() types.RelayFormat {
 	if info == nil {
 		return ""

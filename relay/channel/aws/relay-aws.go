@@ -184,7 +184,7 @@ func registerAwsLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, modelI
 	if info == nil || !info.LowCacheTextRequestInScope() || modelID == nil {
 		return
 	}
-	info.SetLowCacheOutboundIdentityWithFormat(*modelID, relaycommon.LowCacheFormatBedrockClaude)
+	info.SetLowCacheOutboundIdentityWithFormat(*modelID, relaycommon.LowCacheFormatBedrockSDK)
 	service.RegisterLowCacheSend(c, info, "", func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(body)), nil
 	}, int64(len(body)))

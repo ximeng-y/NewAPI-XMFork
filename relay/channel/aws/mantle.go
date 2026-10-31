@@ -95,7 +95,7 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		return nil, fmt.Errorf("marshal AWS Mantle request: %w", err)
 	}
 	// 重建后的正文才是实际发送内容，诊断身份必须覆盖更早的 handler 值
-	info.SetLowCacheOutboundIdentityWithFormat(model, relaycommon.LowCacheFormatBedrockClaude)
+	info.SetLowCacheOutboundIdentityWithFormat(model, relaycommon.LowCacheFormatBedrockSDK)
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create AWS Mantle request: %w", err)
