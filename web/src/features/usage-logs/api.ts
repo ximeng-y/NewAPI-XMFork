@@ -29,6 +29,7 @@ import type {
   GetLogStatsResponse,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  LowCacheBodySource,
   LowCacheRequestBodyData,
   TaskArtifactsResponse,
   UserInfo,
