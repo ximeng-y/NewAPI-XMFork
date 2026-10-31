@@ -75,6 +75,7 @@ import {
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
+import { LowCacheLogMarker } from '../low-cache-log-marker'
 import { ModelBadge } from '../model-badge'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
@@ -746,6 +747,7 @@ export function useCommonLogsColumns(
           const cacheWriteTokens = hasSplitCache
             ? cacheWrite5m + cacheWrite1h
             : other?.cache_creation_tokens || 0
+          const lowCache = isAdmin ? other?.admin_info?.low_cache : undefined
 
           return (
             <div className='flex flex-col gap-0.5'>
@@ -766,6 +768,13 @@ export function useCommonLogsColumns(
                     </span>
                   )}
                 </div>
+              )}
+              {lowCache && (
+                <LowCacheLogMarker
+                  diagnosis={lowCache}
+                  requestId={log.request_id}
+                  compact
+                />
               )}
             </div>
           )

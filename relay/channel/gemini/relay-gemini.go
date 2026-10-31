@@ -237,6 +237,8 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// Commit on every frame so a client abort keeps the queries seen so far.
 		grounding.observe(&geminiResponse)
 		grounding.commit(info)
+		// 在累计 metadata 与补齐之前取证本帧原生 usageMetadata
+		info.ObserveGeminiPayload(common.StringToByteSlice(data))
 		countGeminiBillableFunctionCalls(info, &geminiResponse)
 
 		// 统计图片数量
@@ -421,6 +423,8 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	// 在 usage 映射／补齐之前保留原生 usageMetadata 证据
+	info.ObserveGeminiPayload(responseBody)
 	info.ObserveResponseModel(gjson.GetBytes(responseBody, "modelVersion").Str)
 	var grounding geminiGroundingCounter
 	grounding.observe(&geminiResponse)

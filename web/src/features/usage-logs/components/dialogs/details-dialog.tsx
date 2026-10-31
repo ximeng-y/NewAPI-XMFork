@@ -38,6 +38,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Copy,
   Check,
+  Gauge,
   Route,
   Settings2,
   AlertTriangle,
@@ -51,6 +52,7 @@ import {
   Info,
   LogIn,
 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -65,7 +67,13 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatNumber,
+  formatPercent,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -86,16 +94,26 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import {
+  lowCacheArchiveStateLabelKey,
+  lowCacheClassificationLabelKey,
+  lowCacheClassificationVariant,
+} from '../../lib/low-cache'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import {
   getLogTypeConfig,
   isPerCallBilling,
   isTimingLogType,
 } from '../../lib/utils'
-import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import {
+  USAGE_BILLING_PATH,
+  type LogOtherData,
+  type LowCacheLogInfo,
+} from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'
+import { LowCacheRequestBodyDialog } from './low-cache-request-body-dialog'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -902,7 +920,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             icon={<FolderOpen className='size-3.5' aria-hidden='true' />}
             label={t('Request Archive')}
           >
-            <p className='mb-1 text-xs text-muted-foreground'>
+            <p className='text-muted-foreground mb-1 text-xs'>
               {t(
                 'Server path holding request.body, the upstream error response and meta.json'
               )}
@@ -918,6 +936,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
               />
             </div>
           </DetailSection>
+        )}
+
+        {/* Low cache-hit-rate sample (admin only) */}
+        {props.isAdmin && adminInfo?.low_cache && (
+          <LowCacheDiagnosisSection
+            diagnosis={adminInfo.low_cache}
+            requestId={props.log.request_id}
+          />
         )}
 
         {/* Violation fee info */}
@@ -1441,4 +1467,71 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
 function isDisplayableType(type: number): boolean {
   return [0, 2, 5, 6].includes(type)
+}
+
+// LowCacheDiagnosisSection shows the reliable cache diagnosis and opens the
+// request body dialog on demand; the body is never loaded with the log list.
+function LowCacheDiagnosisSection(props: {
+  diagnosis: LowCacheLogInfo
+  requestId?: string
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const { diagnosis } = props
+  return (
+    <DetailSection
+      icon={<Gauge className='size-3.5' aria-hidden='true' />}
+      label={t('Cache Diagnosis')}
+    >
+      <DetailRow
+        label={t('Classification')}
+        value={
+          <StatusBadge
+            label={t(lowCacheClassificationLabelKey(diagnosis.classification))}
+            variant={lowCacheClassificationVariant(diagnosis.classification)}
+            size='sm'
+            copyable={false}
+          />
+        }
+      />
+      <DetailRow
+        label={t('Cache hit rate')}
+        value={formatPercent(diagnosis.hit_rate_percent)}
+        mono
+      />
+      <DetailRow
+        label={t('Complete input')}
+        value={formatNumber(diagnosis.input_tokens_total)}
+        mono
+      />
+      <DetailRow
+        label={t('Cache read tokens')}
+        value={formatNumber(diagnosis.cache_read_tokens)}
+        mono
+      />
+      <DetailRow
+        label={t('Cache archive')}
+        value={t(lowCacheArchiveStateLabelKey(diagnosis.archive.state))}
+        mono
+      />
+      {props.requestId ? (
+        <Button
+          size='sm'
+          variant='outline'
+          className='mt-1'
+          onClick={() => setOpen(true)}
+        >
+          {t('View request body')}
+        </Button>
+      ) : null}
+      {props.requestId ? (
+        <LowCacheRequestBodyDialog
+          requestId={props.requestId}
+          open={open}
+          onOpenChange={setOpen}
+          diagnosis={diagnosis}
+        />
+      ) : null}
+    </DetailSection>
+  )
 }

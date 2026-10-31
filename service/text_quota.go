@@ -542,6 +542,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	attachQuotaSaturation(ctx, relayInfo, other)
 
+	// 先提交留样任务，再把状态写进日志元数据，保证日志里的状态来自同一次判定
+	if lowCacheInfo, ok := AttachLowCacheDiagnosis(ctx, relayInfo); ok {
+		other.SetAdmin("low_cache", lowCacheInfo)
+	}
+
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,

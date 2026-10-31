@@ -108,6 +108,16 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.user_export_enabled'] ?? true,
           'log_setting.max_range_days':
             settings['log_setting.max_range_days'] ?? 365,
+          'log_setting.low_cache_archive_enabled':
+            settings['log_setting.low_cache_archive_enabled'] ?? true,
+          'log_setting.low_cache_archive_threshold_percent':
+            settings['log_setting.low_cache_archive_threshold_percent'] ?? 50,
+          'log_setting.low_cache_archive_min_input_tokens':
+            settings['log_setting.low_cache_archive_min_input_tokens'] ?? 4096,
+          'log_setting.low_cache_archive_retention_days':
+            settings['log_setting.low_cache_archive_retention_days'] ?? 7,
+          'log_setting.low_cache_archive_max_storage_mib':
+            settings['log_setting.low_cache_archive_max_storage_mib'] ?? 1024,
         }}
       />
     ),

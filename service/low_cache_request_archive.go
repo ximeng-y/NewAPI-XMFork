@@ -1,0 +1,808 @@
+package service
+
+import (
+	"compress/gzip"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+
+	"github.com/gin-gonic/gin"
+)
+
+// 低缓存命中率请求体留样：判定依据是原生上游 usage（见 relay/common/cache_usage_evidence.go），
+// 留样内容为客户端原始 JSON 请求体。任何失败都不影响转发、响应和计费。
+
+const (
+	lowCacheArchiveDirName       = "low-cache"
+	lowCacheArchiveTempDirName   = ".tmp"
+	lowCacheArchiveBodyFileName  = "request.json.gz"
+	lowCacheArchiveMetaFileName  = "meta.json"
+	lowCacheArchiveVersion       = 1
+	lowCacheArchiveMaxQueuedJobs = 4
+	lowCacheArchiveCleanupPeriod = time.Hour
+	lowCacheArchiveShutdownGrace = 5 * time.Second
+)
+
+// 缓存诊断分类。
+const (
+	LowCacheClassificationZeroHit = "zero_hit"
+	LowCacheClassificationLowHit  = "low_hit"
+	LowCacheClassificationNormal  = "normal"
+	LowCacheClassificationUnknown = "unknown"
+)
+
+// 留样状态。
+type LowCacheArchiveState string
+
+const (
+	LowCacheArchiveStateNotSaved    LowCacheArchiveState = "not_saved"
+	LowCacheArchiveStatePending     LowCacheArchiveState = "pending"
+	LowCacheArchiveStateSaved       LowCacheArchiveState = "saved"
+	LowCacheArchiveStateExpired     LowCacheArchiveState = "expired"
+	LowCacheArchiveStateWriteFailed LowCacheArchiveState = "write_failed"
+)
+
+// 未留样原因。
+const (
+	LowCacheArchiveReasonInputBelowMin = "input_below_min"
+	LowCacheArchiveReasonRateNotLow    = "rate_not_low"
+	LowCacheArchiveReasonUsageUnknown  = "usage_unknown"
+	LowCacheArchiveReasonDisabled      = "disabled"
+	LowCacheArchiveReasonConsumeLogOff = "consume_log_disabled"
+	LowCacheArchiveReasonQueueFull     = "queue_full"
+	LowCacheArchiveReasonReaderFailed  = "reader_failed"
+	LowCacheArchiveReasonCapacityFull  = "capacity_full"
+	LowCacheArchiveReasonWriteFailed   = "write_failed"
+)
+
+var errLowCacheArchiveCapacity = errors.New("low cache archive capacity exhausted")
+
+// lowCacheArchiveRefPattern 校验服务端生成的相对引用，拒绝任何客户端可控路径。
+var lowCacheArchiveRefPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{16}$`)
+
+// LowCacheArchiveInfo 是日志 other.admin_info.low_cache.archive 的结构。
+type LowCacheArchiveInfo struct {
+	State             LowCacheArchiveState `json:"state"`
+	Reason            string               `json:"reason,omitempty"`
+	Ref               string               `json:"ref,omitempty"`
+	OriginalBodyBytes int64                `json:"original_body_bytes,omitempty"`
+	CreatedAt         int64                `json:"created_at,omitempty"`
+	ExpiresAt         int64                `json:"expires_at,omitempty"`
+}
+
+// LowCacheLogInfo 是日志 other.admin_info.low_cache 的结构，只在管理员视图出现。
+// 未知指标保持 null 与 known 标志，不能写成可靠的 0。
+type LowCacheLogInfo struct {
+	Version               int                 `json:"version"`
+	Source                string              `json:"source,omitempty"`
+	CacheReadReported     bool                `json:"cache_read_reported"`
+	InputTokensTotalKnown bool                `json:"input_tokens_total_known"`
+	InputTokensTotal      *int64              `json:"input_tokens_total"`
+	CacheReadTokens       *int64              `json:"cache_read_tokens"`
+	HitRatePercent        *float64            `json:"hit_rate_percent"`
+	Classification        string              `json:"classification"`
+	ThresholdPercent      float64             `json:"threshold_percent"`
+	MinInputTokens        int                 `json:"min_input_tokens"`
+	Archive               LowCacheArchiveInfo `json:"archive"`
+}
+
+// lowCacheArchiveMeta 是留样目录内的 meta.json，不含正文与鉴权请求头。
+type lowCacheArchiveMeta struct {
+	Version           int     `json:"version"`
+	RequestID         string  `json:"request_id"`
+	CreatedAt         int64   `json:"created_at"`
+	ExpiresAt         int64   `json:"expires_at"`
+	OriginalBodyBytes int64   `json:"original_body_bytes"`
+	GzipBodyBytes     int64   `json:"gzip_body_bytes"`
+	Model             string  `json:"model,omitempty"`
+	RequestPath       string  `json:"request_path,omitempty"`
+	Source            string  `json:"source,omitempty"`
+	CacheReadTokens   int64   `json:"cache_read_tokens"`
+	InputTokensTotal  int64   `json:"input_tokens_total"`
+	HitRatePercent    float64 `json:"hit_rate_percent"`
+}
+
+type lowCacheArchiveJob struct {
+	ref           string
+	finalDir      string
+	tempDir       string
+	body          io.ReadCloser
+	expectedBytes int64
+	meta          lowCacheArchiveMeta
+}
+
+var (
+	lowCacheArchiveQueue      chan *lowCacheArchiveJob
+	lowCacheArchivePending    sync.Map // ref -> struct{}，只包含排队与写入中的任务
+	lowCacheArchiveUsedBytes  atomic.Int64
+	lowCacheArchiveCapacityMu sync.Mutex
+	lowCacheArchiveStop       chan struct{}
+	lowCacheArchiveStopOnce   sync.Once
+	lowCacheArchiveWG         sync.WaitGroup
+	lowCacheArchiveStartOnce  sync.Once
+)
+
+// lowCacheArchiveRootDir 返回本次留样专属的 low-cache 根目录。
+func lowCacheArchiveRootDir() string {
+	return filepath.Join(requestArchiveRootDir(), lowCacheArchiveDirName)
+}
+
+func lowCacheArchiveTempRoot() string {
+	return filepath.Join(lowCacheArchiveRootDir(), lowCacheArchiveTempDirName)
+}
+
+func lowCacheArchiveFinalDir(ref string) (string, bool) {
+	if !lowCacheArchiveRefPattern.MatchString(ref) {
+		return "", false
+	}
+	dir := filepath.Join(lowCacheArchiveRootDir(), filepath.FromSlash(ref))
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+	root, err := filepath.Abs(lowCacheArchiveRootDir())
+	if err != nil {
+		return "", false
+	}
+	// 目录穿越防护：解析后的绝对路径必须仍在专属根目录内
+	if abs == root || !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
+		return "", false
+	}
+	return abs, true
+}
+
+func newLowCacheArchiveRef(now time.Time) (string, error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return now.UTC().Format("2006-01-02") + "/" + hex.EncodeToString(buf), nil
+}
+
+// StartLowCacheArchive 建立容量基线、清理半成品并启动单 writer 与过期清理。
+func StartLowCacheArchive() {
+	lowCacheArchiveStartOnce.Do(func() {
+		lowCacheArchiveQueue = make(chan *lowCacheArchiveJob, lowCacheArchiveMaxQueuedJobs)
+		lowCacheArchiveStop = make(chan struct{})
+
+		removeLowCacheArchiveTempDirs()
+		lowCacheArchiveUsedBytes.Store(lowCacheArchiveCurrentUsage())
+
+		lowCacheArchiveWG.Add(2)
+		go func() {
+			defer lowCacheArchiveWG.Done()
+			lowCacheArchiveWriterLoop()
+		}()
+		go func() {
+			defer lowCacheArchiveWG.Done()
+			lowCacheArchiveCleanupLoop()
+		}()
+	})
+}
+
+// ShutdownLowCacheArchive 停止接收新任务，按既有停机预算处理队列后退出。
+func ShutdownLowCacheArchive() {
+	lowCacheArchiveStopOnce.Do(func() {
+		if lowCacheArchiveStop == nil {
+			return
+		}
+		close(lowCacheArchiveStop)
+		done := make(chan struct{})
+		go func() {
+			lowCacheArchiveWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(lowCacheArchiveShutdownGrace):
+			common.SysError(common.LogText("low cache archive shutdown timed out, dropping queued jobs"))
+			lowCacheArchiveDropQueued()
+		}
+	})
+}
+
+func lowCacheArchiveDropQueued() {
+	if lowCacheArchiveQueue == nil {
+		return
+	}
+	for {
+		select {
+		case job := <-lowCacheArchiveQueue:
+			if job == nil {
+				continue
+			}
+			closeLowCacheArchiveJob(job)
+			lowCacheArchivePending.Delete(job.ref)
+			_ = os.RemoveAll(job.tempDir)
+		default:
+			return
+		}
+	}
+}
+
+func closeLowCacheArchiveJob(job *lowCacheArchiveJob) {
+	if job != nil && job.body != nil {
+		_ = job.body.Close()
+	}
+}
+
+func lowCacheArchiveWriterLoop() {
+	for {
+		select {
+		case <-lowCacheArchiveStop:
+			return
+		case job := <-lowCacheArchiveQueue:
+			if job == nil {
+				continue
+			}
+			lowCacheArchiveWrite(job)
+			lowCacheArchivePending.Delete(job.ref)
+			select {
+			case <-lowCacheArchiveStop:
+				lowCacheArchiveDropQueued()
+				return
+			default:
+			}
+		}
+	}
+}
+
+func lowCacheArchiveCleanupLoop() {
+	cleanupLowCacheArchives()
+	ticker := time.NewTicker(lowCacheArchiveCleanupPeriod)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-lowCacheArchiveStop:
+			return
+		case <-ticker.C:
+			cleanupLowCacheArchives()
+		}
+	}
+}
+
+// cappedWriter 把写入限制在剩余容量内，超出时立即失败，避免先写出超限大文件。
+type cappedWriter struct {
+	w         io.Writer
+	remaining int64
+	written   int64
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > c.remaining {
+		return 0, errLowCacheArchiveCapacity
+	}
+	n, err := c.w.Write(p)
+	c.remaining -= int64(n)
+	c.written += int64(n)
+	return n, err
+}
+
+// lowCacheArchiveWrite 在当前容量上限下发布一个样本。任何失败都不会留下可读的半成品。
+func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
+	defer closeLowCacheArchiveJob(job)
+
+	metaBytes, err := common.Marshal(job.meta)
+	if err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
+		return
+	}
+
+	lowCacheArchiveCapacityMu.Lock()
+	defer lowCacheArchiveCapacityMu.Unlock()
+
+	if err := os.MkdirAll(job.tempDir, 0o700); err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive temp dir failed: %v", err))
+		return
+	}
+
+	bodyPath := filepath.Join(job.tempDir, lowCacheArchiveBodyFileName)
+	bodyFile, err := os.OpenFile(bodyPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive body file failed: %v", err))
+		return
+	}
+
+	// 写入时使用当前容量上限，而不是排队时的旧上限
+	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
+	remaining := limit - lowCacheArchiveUsedBytes.Load() - int64(len(metaBytes))
+	if remaining <= 0 {
+		_ = bodyFile.Close()
+		failLowCacheArchiveWrite(job, "")
+		return
+	}
+	capped := &cappedWriter{w: bodyFile, remaining: remaining}
+	gzWriter := gzip.NewWriter(capped)
+	written, copyErr := io.Copy(gzWriter, job.body)
+	closeErr := gzWriter.Close()
+	fileErr := bodyFile.Close()
+
+	if copyErr != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive body copy failed: %v", copyErr))
+		return
+	}
+	if closeErr != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive gzip finalize failed: %v", closeErr))
+		return
+	}
+	if fileErr != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive body close failed: %v", fileErr))
+		return
+	}
+	if written != job.expectedBytes {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive body size mismatch: expected %d, wrote %d", job.expectedBytes, written))
+		return
+	}
+
+	gzipBytes := capped.written
+	job.meta.GzipBodyBytes = gzipBytes
+	metaBytes, err = common.Marshal(job.meta)
+	if err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
+		return
+	}
+	if gzipBytes+int64(len(metaBytes)) > limit-lowCacheArchiveUsedBytes.Load() {
+		failLowCacheArchiveWrite(job, "")
+		return
+	}
+	if err := os.WriteFile(filepath.Join(job.tempDir, lowCacheArchiveMetaFileName), metaBytes, 0o600); err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta write failed: %v", err))
+		return
+	}
+
+	parent := filepath.Dir(job.finalDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive parent dir failed: %v", err))
+		return
+	}
+	// 关闭文件后再 rename 发布最终目录
+	if err := os.Rename(job.tempDir, job.finalDir); err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive publish failed: %v", err))
+		return
+	}
+	lowCacheArchiveUsedBytes.Add(gzipBytes + int64(len(metaBytes)))
+}
+
+func failLowCacheArchiveWrite(job *lowCacheArchiveJob, message string) {
+	if message != "" {
+		common.SysError(message)
+	}
+	// 写失败清理自己的半成品，绝不发布截断正文
+	if job != nil && job.tempDir != "" {
+		_ = os.RemoveAll(job.tempDir)
+	}
+}
+
+// LowCacheArchiveDecision 是一次请求的缓存判定结果。
+type LowCacheArchiveDecision struct {
+	InScope        bool
+	Classification string
+	Reliable       bool
+	Source         string
+	CacheRead      int64
+	InputTotal     int64
+	HitRate        float64
+	ShouldSave     bool
+	Reason         string
+	Threshold      float64
+	MinInputTokens int
+}
+
+// LowCacheArchiveResponseComplete 判断最终响应是否完整成功。SSE 除正常结束外还要求
+// 原生完成事件，裸 EOF、失败、取消、超时、扫描错误都不算完成。
+func LowCacheArchiveResponseComplete(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	if !info.IsStream {
+		return true
+	}
+	if info.StreamStatus == nil {
+		return false
+	}
+	snapshot := info.StreamStatus.OutcomeSnapshot()
+	if snapshot.Response != relaycommon.ResponseOutcomeCompleted || snapshot.HasErrors {
+		return false
+	}
+	if snapshot.EndReason != relaycommon.StreamEndReasonDone && snapshot.EndReason != relaycommon.StreamEndReasonEOF {
+		return false
+	}
+	return info.StreamStatus.EndError == nil
+}
+
+// JudgeLowCacheArchive 依据原生证据与当前设置判定留样结果。
+func JudgeLowCacheArchive(info *relaycommon.RelayInfo, settings operation_setting.LogSettingSnapshot) LowCacheArchiveDecision {
+	decision := LowCacheArchiveDecision{
+		Threshold:      settings.LowCacheArchiveThresholdPercent,
+		MinInputTokens: settings.LowCacheArchiveMinInputTokens,
+	}
+	if info == nil || info.CacheUsage == nil {
+		return decision
+	}
+	decision.InScope = true
+	decision.Source = string(info.CacheUsage.Source)
+	if !info.CacheUsage.Reliable() {
+		decision.Classification = LowCacheClassificationUnknown
+		decision.Reason = LowCacheArchiveReasonUsageUnknown
+		return decision
+	}
+	hitRate, ok := info.CacheUsage.HitRatePercent()
+	if !ok {
+		decision.Classification = LowCacheClassificationUnknown
+		decision.Reason = LowCacheArchiveReasonUsageUnknown
+		return decision
+	}
+	decision.Reliable = true
+	decision.CacheRead = info.CacheUsage.CacheReadTokens
+	decision.InputTotal = info.CacheUsage.InputTokensTotal
+	decision.HitRate = hitRate
+
+	switch {
+	case decision.CacheRead == 0:
+		decision.Classification = LowCacheClassificationZeroHit
+	case hitRate < settings.LowCacheArchiveThresholdPercent:
+		decision.Classification = LowCacheClassificationLowHit
+	default:
+		decision.Classification = LowCacheClassificationNormal
+		decision.Reason = LowCacheArchiveReasonRateNotLow
+		return decision
+	}
+
+	switch {
+	case !settings.LowCacheArchiveEnabled:
+		decision.Reason = LowCacheArchiveReasonDisabled
+	case decision.InputTotal < int64(settings.LowCacheArchiveMinInputTokens):
+		decision.Reason = LowCacheArchiveReasonInputBelowMin
+	case !(hitRate < settings.LowCacheArchiveThresholdPercent):
+		// 阈值是严格小于，零命中同样受约束：阈值为 0 时不匹配任何请求
+		decision.Reason = LowCacheArchiveReasonRateNotLow
+	case !LowCacheArchiveResponseComplete(info):
+		decision.Reason = LowCacheArchiveReasonUsageUnknown
+	default:
+		decision.ShouldSave = true
+	}
+	return decision
+}
+
+// AttachLowCacheDiagnosis 在消费日志生成后、写入前附加诊断并提交留样任务。
+// 返回值是写入日志的小型结构；ok 为 false 表示该请求不应产生诊断元数据。
+func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (*LowCacheLogInfo, bool) {
+	if c == nil || relayInfo == nil {
+		return nil, false
+	}
+	settings := operation_setting.GetLowCacheArchiveSnapshot()
+	decision := JudgeLowCacheArchive(relayInfo, settings)
+	if !decision.InScope {
+		return nil, false
+	}
+	// 只有可靠的低命中／零命中才写诊断，避免为每个正常请求增加日志体积
+	if !decision.Reliable || decision.Classification == LowCacheClassificationNormal {
+		return nil, false
+	}
+
+	now := time.Now()
+	info := &LowCacheLogInfo{
+		Version:               lowCacheArchiveVersion,
+		Source:                decision.Source,
+		CacheReadReported:     true,
+		InputTokensTotalKnown: true,
+		InputTokensTotal:      common.GetPointer(decision.InputTotal),
+		CacheReadTokens:       common.GetPointer(decision.CacheRead),
+		HitRatePercent:        common.GetPointer(decision.HitRate),
+		Classification:        decision.Classification,
+		ThresholdPercent:      decision.Threshold,
+		MinInputTokens:        decision.MinInputTokens,
+		Archive: LowCacheArchiveInfo{
+			State:  LowCacheArchiveStateNotSaved,
+			Reason: decision.Reason,
+		},
+	}
+
+	if !decision.ShouldSave {
+		return info, true
+	}
+	if !common.LogConsumeEnabled {
+		info.Archive.Reason = LowCacheArchiveReasonConsumeLogOff
+		return info, true
+	}
+
+	storage, err := common.GetBodyStorage(c)
+	if err != nil || storage == nil {
+		info.Archive.Reason = LowCacheArchiveReasonReaderFailed
+		return info, true
+	}
+	bodySize := storage.Size()
+	if bodySize <= 0 {
+		info.Archive.Reason = LowCacheArchiveReasonReaderFailed
+		return info, true
+	}
+
+	ref, err := newLowCacheArchiveRef(now)
+	if err != nil {
+		info.Archive.Reason = LowCacheArchiveReasonWriteFailed
+		return info, true
+	}
+	finalDir, ok := lowCacheArchiveFinalDir(ref)
+	if !ok {
+		info.Archive.Reason = LowCacheArchiveReasonWriteFailed
+		return info, true
+	}
+	reader, err := storage.NewReader()
+	if err != nil {
+		info.Archive.Reason = LowCacheArchiveReasonReaderFailed
+		return info, true
+	}
+
+	expiresAt := now.Add(time.Duration(settings.LowCacheArchiveRetentionSeconds()) * time.Second).Unix()
+	requestID := c.GetString(common.RequestIdKey)
+	requestPath := ""
+	if c.Request != nil && c.Request.URL != nil {
+		requestPath = c.Request.URL.Path
+	}
+
+	job := &lowCacheArchiveJob{
+		ref:           ref,
+		finalDir:      finalDir,
+		tempDir:       filepath.Join(lowCacheArchiveTempRoot(), strings.ReplaceAll(ref, "/", "_")),
+		body:          reader,
+		expectedBytes: bodySize,
+		meta: lowCacheArchiveMeta{
+			Version:           lowCacheArchiveVersion,
+			RequestID:         requestID,
+			CreatedAt:         now.Unix(),
+			ExpiresAt:         expiresAt,
+			OriginalBodyBytes: bodySize,
+			Model:             relayInfo.OriginModelName,
+			RequestPath:       requestPath,
+			Source:            decision.Source,
+			CacheReadTokens:   decision.CacheRead,
+			InputTokensTotal:  decision.InputTotal,
+			HitRatePercent:    decision.HitRate,
+		},
+	}
+
+	info.Archive = LowCacheArchiveInfo{
+		State:             LowCacheArchiveStatePending,
+		Ref:               ref,
+		OriginalBodyBytes: bodySize,
+		CreatedAt:         now.Unix(),
+		ExpiresAt:         expiresAt,
+	}
+
+	// 容量已满时直接记录原因，不再排队，避免日志里留下等待写入的假象
+	if limit := settings.LowCacheArchiveMaxStorageBytes(); lowCacheArchiveUsedBytes.Load() >= limit {
+		closeLowCacheArchiveJob(job)
+		info.Archive.State = LowCacheArchiveStateNotSaved
+		info.Archive.Reason = LowCacheArchiveReasonCapacityFull
+		info.Archive.Ref = ""
+		info.Archive.OriginalBodyBytes = 0
+		return info, true
+	}
+
+	if !enqueueLowCacheArchive(job) {
+		info.Archive.State = LowCacheArchiveStateNotSaved
+		info.Archive.Reason = LowCacheArchiveReasonQueueFull
+		info.Archive.Ref = ""
+		info.Archive.OriginalBodyBytes = 0
+	}
+	return info, true
+}
+
+// enqueueLowCacheArchive 非阻塞提交；队列满时立即关闭 reader 并返回 false。
+func enqueueLowCacheArchive(job *lowCacheArchiveJob) bool {
+	if job == nil {
+		return false
+	}
+	if lowCacheArchiveQueue == nil {
+		closeLowCacheArchiveJob(job)
+		return false
+	}
+	select {
+	case <-lowCacheArchiveStop:
+		closeLowCacheArchiveJob(job)
+		return false
+	default:
+	}
+	lowCacheArchivePending.Store(job.ref, struct{}{})
+	select {
+	case lowCacheArchiveQueue <- job:
+		return true
+	default:
+		lowCacheArchivePending.Delete(job.ref)
+		closeLowCacheArchiveJob(job)
+		return false
+	}
+}
+
+// lowCacheArchiveCurrentUsage 扫描专属目录，得到当前实际落盘字节。
+func lowCacheArchiveCurrentUsage() int64 {
+	root := lowCacheArchiveRootDir()
+	var total int64
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if path != root && strings.HasPrefix(entry.Name(), lowCacheArchiveTempDirName) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		common.SysError(common.LogText("failed to scan low cache archive usage: %v", err))
+	}
+	return total
+}
+
+// removeLowCacheArchiveTempDirs 清理上次进程遗留的半成品，不触碰最终目录。
+func removeLowCacheArchiveTempDirs() {
+	_ = os.RemoveAll(lowCacheArchiveTempRoot())
+}
+
+// cleanupLowCacheArchives 删除已到期样本并按实际磁盘占用校正计数；不会碰到旧失败存档。
+func cleanupLowCacheArchives() {
+	lowCacheArchiveCapacityMu.Lock()
+	defer lowCacheArchiveCapacityMu.Unlock()
+
+	root := lowCacheArchiveRootDir()
+	removeLowCacheArchiveTempDirs()
+	dateEntries, err := os.ReadDir(root)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			common.SysError(common.LogText("failed to read low cache archive root: %v", err))
+		}
+		return
+	}
+	now := time.Now().Unix()
+	for _, dateEntry := range dateEntries {
+		if !dateEntry.IsDir() || dateEntry.Name() == lowCacheArchiveTempDirName {
+			continue
+		}
+		dateDir := filepath.Join(root, dateEntry.Name())
+		sampleEntries, readErr := os.ReadDir(dateDir)
+		if readErr != nil {
+			continue
+		}
+		for _, sampleEntry := range sampleEntries {
+			if !sampleEntry.IsDir() {
+				continue
+			}
+			sampleDir := filepath.Join(dateDir, sampleEntry.Name())
+			if lowCacheArchiveExpired(sampleDir, now) {
+				if removeErr := os.RemoveAll(sampleDir); removeErr != nil {
+					common.SysError(common.LogText("failed to remove expired low cache archive %s: %v", sampleDir, removeErr))
+				}
+			}
+		}
+	}
+	lowCacheArchiveUsedBytes.Store(lowCacheArchiveCurrentUsage())
+}
+
+// lowCacheArchiveExpired 判断样本是否已到期。缺少 meta 时按目录修改时间推算。
+func lowCacheArchiveExpired(sampleDir string, now int64) bool {
+	metaBytes, err := os.ReadFile(filepath.Join(sampleDir, lowCacheArchiveMetaFileName))
+	if err == nil {
+		var meta lowCacheArchiveMeta
+		if common.Unmarshal(metaBytes, &meta) == nil && meta.ExpiresAt > 0 {
+			return now >= meta.ExpiresAt
+		}
+	}
+	if info, infoErr := os.Stat(sampleDir); infoErr == nil {
+		return now >= info.ModTime().Unix()+int64(operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveRetentionSeconds())
+	}
+	return false
+}
+
+// ResolveLowCacheArchiveState 解析当前状态。过期优先于文件存在，且绝不返回写入中的半成品。
+func ResolveLowCacheArchiveState(info LowCacheArchiveInfo, now int64) LowCacheArchiveState {
+	if info.State == LowCacheArchiveStateNotSaved {
+		return LowCacheArchiveStateNotSaved
+	}
+	if info.Ref == "" {
+		return LowCacheArchiveStateWriteFailed
+	}
+	if info.ExpiresAt > 0 && now >= info.ExpiresAt {
+		return LowCacheArchiveStateExpired
+	}
+	if _, pending := lowCacheArchivePending.Load(info.Ref); pending {
+		return LowCacheArchiveStatePending
+	}
+	if hasLowCacheArchiveSample(info.Ref, info.OriginalBodyBytes) {
+		return LowCacheArchiveStateSaved
+	}
+	return LowCacheArchiveStateWriteFailed
+}
+
+func hasLowCacheArchiveSample(ref string, expectedBytes int64) bool {
+	dir, ok := lowCacheArchiveFinalDir(ref)
+	if !ok {
+		return false
+	}
+	metaBytes, err := os.ReadFile(filepath.Join(dir, lowCacheArchiveMetaFileName))
+	if err != nil {
+		return false
+	}
+	var meta lowCacheArchiveMeta
+	if err := common.Unmarshal(metaBytes, &meta); err != nil {
+		return false
+	}
+	if expectedBytes > 0 && meta.OriginalBodyBytes != expectedBytes {
+		return false
+	}
+	if meta.OriginalBodyBytes <= 0 {
+		return false
+	}
+	bodyInfo, err := os.Stat(filepath.Join(dir, lowCacheArchiveBodyFileName))
+	if err != nil || !bodyInfo.Mode().IsRegular() {
+		return false
+	}
+	return true
+}
+
+// ReadLowCacheArchiveBody 完整解压一份已保存样本。任何不完整都整份失败，不返回截断正文。
+func ReadLowCacheArchiveBody(info LowCacheArchiveInfo) ([]byte, error) {
+	if info.Ref == "" {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	dir, ok := lowCacheArchiveFinalDir(info.Ref)
+	if !ok {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	metaBytes, err := os.ReadFile(filepath.Join(dir, lowCacheArchiveMetaFileName))
+	if err != nil {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	var meta lowCacheArchiveMeta
+	if err := common.Unmarshal(metaBytes, &meta); err != nil {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	if meta.OriginalBodyBytes <= 0 {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	if info.OriginalBodyBytes > 0 && meta.OriginalBodyBytes != info.OriginalBodyBytes {
+		return nil, common.NewMessage("Request body sample metadata does not match")
+	}
+
+	file, err := os.Open(filepath.Join(dir, lowCacheArchiveBodyFileName))
+	if err != nil {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	defer file.Close()
+
+	gzReader, err := gzip.NewReader(file)
+	if err != nil {
+		return nil, common.NewMessage("Request body sample is corrupted")
+	}
+	defer gzReader.Close()
+
+	// 以原始长度加一作为有界读取上限，读完核对实际长度
+	limit := meta.OriginalBodyBytes + 1
+	if limit <= 0 {
+		return nil, common.NewMessage("Request body sample is corrupted")
+	}
+	body, err := io.ReadAll(io.LimitReader(gzReader, limit))
+	if err != nil {
+		return nil, common.NewMessage("Request body sample is corrupted")
+	}
+	if int64(len(body)) != meta.OriginalBodyBytes {
+		return nil, common.NewMessage("Request body sample is incomplete")
+	}
+	return body, nil
+}

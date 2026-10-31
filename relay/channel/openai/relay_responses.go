@@ -36,6 +36,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	// 在 ApplyResponsesUsage 补齐之前保留原生缓存证据
+	info.ObserveOpenAIResponsesPayload(responseBody)
+
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
@@ -88,6 +91,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
+		}
+		if streamResponse.Type == "response.completed" || streamResponse.Type == "response.done" {
+			// 原生完成事件才带成功响应 usage，在此取证，accumulator 的转换不参与
+			info.ObserveOpenAIResponsesPayload(common.StringToByteSlice(data))
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {

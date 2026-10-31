@@ -41,6 +41,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	// 协议转换为客户端格式之前保留原生 Responses 缓存证据
+	info.ObserveOpenAIResponsesPayload(body)
+
 	info.ObserveResponseModel(responsesResp.Model)
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
 	if err != nil {
@@ -91,6 +94,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		}
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
+		}
+		if streamResp.Type == "response.completed" || streamResp.Type == "response.done" {
+			// 原生完成事件在转换前取证
+			info.ObserveOpenAIResponsesPayload(common.StringToByteSlice(data))
 		}
 		service.ObserveResponsesOutcome(info, &streamResp)
 		accumulator.ProcessEvent(&streamResp)
@@ -278,6 +285,10 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
+		}
+		if streamResp.Type == "response.completed" || streamResp.Type == "response.done" {
+			// 原生完成事件在转换前取证
+			info.ObserveOpenAIResponsesPayload(common.StringToByteSlice(data))
 		}
 		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
 			upstreamFailed = true

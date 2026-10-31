@@ -44,6 +44,11 @@ function Fixture() {
             LogConsumeEnabled: true,
             'log_setting.user_export_enabled': true,
             'log_setting.max_range_days': 30,
+            'log_setting.low_cache_archive_enabled': true,
+            'log_setting.low_cache_archive_threshold_percent': 50,
+            'log_setting.low_cache_archive_min_input_tokens': 4096,
+            'log_setting.low_cache_archive_retention_days': 7,
+            'log_setting.low_cache_archive_max_storage_mib': 1024,
           }}
         />
       </SettingsPageProvider>
@@ -78,7 +83,7 @@ beforeEach(() => {
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
-test('the page shows the four log modules in order, each with its own controls', async () => {
+test('the page shows the five log modules in order, each with its own controls', async () => {
   await renderSettings()
 
   expect(
@@ -86,6 +91,7 @@ test('the page shows the four log modules in order, each with its own controls',
   ).toEqual([
     'Log recording',
     'Log search and export',
+    'Low cache request sampling',
     'Clean history logs',
     'Server Log Management',
   ])
@@ -180,5 +186,86 @@ test('a time range under one day shows a field error and is not saved', async ()
   await user.click(screen.getByRole('button', { name: 'Save log settings' }))
 
   await waitFor(() => expect(days).toHaveAttribute('aria-invalid', 'true'))
+  expect(api.put).not.toHaveBeenCalled()
+})
+
+test('the low cache sampling module shows its defaults and saves only what changed', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const sampling = screen.getByRole('group', {
+    name: 'Low cache request sampling',
+  })
+
+  expect(
+    within(sampling).getByRole('switch', { name: 'Sample request bodies' })
+  ).toBeVisible()
+  expect(
+    within(sampling).getByRole('spinbutton', {
+      name: 'Cache hit threshold (%)',
+    })
+  ).toHaveValue(50)
+  expect(
+    within(sampling).getByRole('spinbutton', {
+      name: 'Minimum complete input (tokens)',
+    })
+  ).toHaveValue(4096)
+  expect(
+    within(sampling).getByRole('spinbutton', {
+      name: 'Sample retention (days)',
+    })
+  ).toHaveValue(7)
+  expect(
+    within(sampling).getByRole('spinbutton', {
+      name: 'Sample storage limit (MiB)',
+    })
+  ).toHaveValue(1024)
+
+  fireEvent.change(
+    within(sampling).getByRole('spinbutton', {
+      name: 'Cache hit threshold (%)',
+    }),
+    { target: { value: '30' } }
+  )
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  expect(api.put).toHaveBeenCalledWith('/api/option/', {
+    key: 'log_setting.low_cache_archive_threshold_percent',
+    value: 30,
+  })
+})
+
+test('a negative sampling size is rejected and nothing is saved', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const sampling = screen.getByRole('group', {
+    name: 'Low cache request sampling',
+  })
+  const minInput = within(sampling).getByRole('spinbutton', {
+    name: 'Minimum complete input (tokens)',
+  })
+
+  fireEvent.change(minInput, { target: { value: '-1' } })
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(minInput).toHaveAttribute('aria-invalid', 'true'))
+  expect(api.put).not.toHaveBeenCalled()
+})
+
+test('a retention beyond the backend maximum is rejected before saving', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const sampling = screen.getByRole('group', {
+    name: 'Low cache request sampling',
+  })
+  const retention = within(sampling).getByRole('spinbutton', {
+    name: 'Sample retention (days)',
+  })
+  expect(retention).toHaveAttribute('max', '36500')
+
+  fireEvent.change(retention, { target: { value: '36501' } })
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(retention).toHaveAttribute('aria-invalid', 'true'))
   expect(api.put).not.toHaveBeenCalled()
 })

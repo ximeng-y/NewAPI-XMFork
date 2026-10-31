@@ -53,6 +53,13 @@ const logSettingsSchema = z.object({
   log_setting: z.object({
     user_export_enabled: z.boolean(),
     max_range_days: z.number().int().min(1),
+    low_cache_archive_enabled: z.boolean(),
+    // 后端同样允许 0 到 100，且要求严格小于；0 与小数命中率比较必须保留精度
+    low_cache_archive_threshold_percent: z.number().min(0).max(100),
+    low_cache_archive_min_input_tokens: z.number().int().min(0),
+    // 后端上限 36500 天，与实际可表示的保留时间一致
+    low_cache_archive_retention_days: z.number().int().min(1).max(36500),
+    low_cache_archive_max_storage_mib: z.number().int().min(1),
   }),
 })
 
@@ -63,6 +70,11 @@ type LogSettingsSectionProps = {
     LogConsumeEnabled: boolean
     'log_setting.user_export_enabled': boolean
     'log_setting.max_range_days': number
+    'log_setting.low_cache_archive_enabled': boolean
+    'log_setting.low_cache_archive_threshold_percent': number
+    'log_setting.low_cache_archive_min_input_tokens': number
+    'log_setting.low_cache_archive_retention_days': number
+    'log_setting.low_cache_archive_max_storage_mib': number
   }
 }
 
@@ -71,6 +83,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   const updateOption = useUpdateOption()
   const recordingTitleId = useId()
   const searchTitleId = useId()
+  const lowCacheTitleId = useId()
   const formDefaults = useMemo<LogSettingsFormValues>(
     () => ({
       LogConsumeEnabled: props.defaultValues.LogConsumeEnabled,
@@ -78,6 +91,18 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         user_export_enabled:
           props.defaultValues['log_setting.user_export_enabled'],
         max_range_days: props.defaultValues['log_setting.max_range_days'],
+        low_cache_archive_enabled:
+          props.defaultValues['log_setting.low_cache_archive_enabled'],
+        low_cache_archive_threshold_percent:
+          props.defaultValues[
+            'log_setting.low_cache_archive_threshold_percent'
+          ],
+        low_cache_archive_min_input_tokens:
+          props.defaultValues['log_setting.low_cache_archive_min_input_tokens'],
+        low_cache_archive_retention_days:
+          props.defaultValues['log_setting.low_cache_archive_retention_days'],
+        low_cache_archive_max_storage_mib:
+          props.defaultValues['log_setting.low_cache_archive_max_storage_mib'],
       },
     }),
     [props.defaultValues]
@@ -99,6 +124,26 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         values.log_setting.user_export_enabled,
       ],
       ['log_setting.max_range_days', values.log_setting.max_range_days],
+      [
+        'log_setting.low_cache_archive_enabled',
+        values.log_setting.low_cache_archive_enabled,
+      ],
+      [
+        'log_setting.low_cache_archive_threshold_percent',
+        values.log_setting.low_cache_archive_threshold_percent,
+      ],
+      [
+        'log_setting.low_cache_archive_min_input_tokens',
+        values.log_setting.low_cache_archive_min_input_tokens,
+      ],
+      [
+        'log_setting.low_cache_archive_retention_days',
+        values.log_setting.low_cache_archive_retention_days,
+      ],
+      [
+        'log_setting.low_cache_archive_max_storage_mib',
+        values.log_setting.low_cache_archive_max_storage_mib,
+      ],
     ] as const
     for (const [key, value] of changes) {
       if (value === props.defaultValues[key]) continue
@@ -199,6 +244,139 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                     <FormDescription>
                       {t(
                         'The longest time range a user can view at once in the logs and on the dashboard, and the longest range any export can cover.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </SettingsFormGrid>
+          </div>
+
+          <Separator />
+
+          <div
+            role='group'
+            aria-labelledby={lowCacheTitleId}
+            className='flex min-w-0 flex-col gap-4'
+          >
+            <h4 id={lowCacheTitleId} className='font-medium'>
+              {t('Low cache request sampling')}
+            </h4>
+            <SettingsFormGrid>
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_enabled'
+                render={({ field }) => (
+                  <SettingsSwitchItem>
+                    <SettingsSwitchContent>
+                      <FormLabel>{t('Sample request bodies')}</FormLabel>
+                      <FormDescription>
+                        {t(
+                          'Save the client request body of text generation requests whose cache hit rate is below the threshold, so the cache miss can be investigated later.'
+                        )}
+                      </FormDescription>
+                    </SettingsSwitchContent>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </SettingsSwitchItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_threshold_percent'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Cache hit threshold (%)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={100}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Only requests whose cache hit rate is strictly below this percentage are sampled.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_min_input_tokens'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      {t('Minimum complete input (tokens)')}
+                    </FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Requests whose complete input is smaller than this are not sampled. Set 0 to sample every size.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_retention_days'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Sample retention (days)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={1}
+                        max={36500}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Saved request bodies are deleted once they are older than this many days.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_max_storage_mib'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Sample storage limit (MiB)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={1}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.'
                       )}
                     </FormDescription>
                     <FormMessage />

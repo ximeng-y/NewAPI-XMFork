@@ -38,6 +38,7 @@ import {
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
+import { LowCacheLogMarker } from './low-cache-log-marker'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
@@ -313,6 +314,12 @@ export function CommonLogMobileCard<TData>(props: {
             </span>
           )}
         </div>
+      )}
+      {other?.admin_info?.low_cache && (
+        <LowCacheLogMarker
+          diagnosis={other.admin_info.low_cache}
+          requestId={log.request_id}
+        />
       )}
       {contentCell && (
         <div className='relative min-w-0 border-t pt-2 [&_button]:min-h-8 [&_button]:w-full [&_button]:max-w-full [&_button]:pr-5 [&_button]:text-sm [&_button>span]:line-clamp-2 [&_button>span]:[overflow-wrap:anywhere] [&_button>span]:whitespace-normal'>

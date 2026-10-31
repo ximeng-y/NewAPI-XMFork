@@ -589,6 +589,24 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 const logSearchCountLimit = 10000
 
+// FindConsumeLogsByRequestId returns the consume logs of one request. It is used
+// by the low cache request body lookup, which must join on request_id rather
+// than a display id that ClickHouse renumbers.
+func FindConsumeLogsByRequestId(requestId string) ([]*Log, error) {
+	if requestId == "" {
+		return nil, nil
+	}
+	var logs []*Log
+	err := LOG_DB.Model(&Log{}).
+		Where("logs.type = ? AND logs.request_id = ?", LogTypeConsume, requestId).
+		Limit(10).
+		Find(&logs).Error
+	if err != nil {
+		return nil, err
+	}
+	return logs, nil
+}
+
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
 	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
 	if err != nil {

@@ -238,6 +238,8 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
+	// 请求停止后再停止接受留样任务，按同一停机预算处理队列
+	service.ShutdownLowCacheArchive()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()
@@ -340,6 +342,8 @@ func InitResources() error {
 
 	// 按配置清理过期的失败请求存档
 	service.CleanupRequestArchivesOnStartup()
+	// 低缓存留样：清理半成品、建立容量基线并启动写入与过期清理
+	service.StartLowCacheArchive()
 
 	// Initialize SQL Database
 	err = model.InitLogDB()
