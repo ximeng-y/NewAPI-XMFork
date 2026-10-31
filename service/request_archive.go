@@ -252,12 +252,15 @@ func buildArchivedRequestMeta(c *gin.Context, relayInfo *relaycommon.RelayInfo, 
 	return meta
 }
 
+// writeRequestArchive persists one archive directory. The archive holds the full
+// client request body, so the directory is 0700 and every file is 0600 instead of
+// relying on the process umask.
 func writeRequestArchive(dir string, body io.Reader, upstreamBody, metaBytes []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	if body != nil {
-		bodyFile, err := os.Create(filepath.Join(dir, "request.body"))
+		bodyFile, err := os.OpenFile(filepath.Join(dir, "request.body"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
@@ -270,11 +273,11 @@ func writeRequestArchive(dir string, body io.Reader, upstreamBody, metaBytes []b
 		}
 	}
 	if len(upstreamBody) > 0 {
-		if err := os.WriteFile(filepath.Join(dir, "upstream_error.txt"), upstreamBody, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "upstream_error.txt"), upstreamBody, 0o600); err != nil {
 			return err
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "meta.json"), metaBytes, 0o644)
+	return os.WriteFile(filepath.Join(dir, "meta.json"), metaBytes, 0o600)
 }
 
 func sanitizeArchiveName(name string) string {

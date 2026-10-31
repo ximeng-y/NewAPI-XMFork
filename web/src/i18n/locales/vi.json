@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "Mẫu phần thân yêu cầu này đã hết hạn và không thể xem được nữa",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "Tổng dung lượng đĩa mà các phần thân yêu cầu đã lưu chiếm dụng. Khi đạt giới hạn, mẫu mới sẽ bị bỏ qua và các mẫu cũ được giữ đến khi hết hạn.",
     "View request body": "Xem phần thân yêu cầu",
-    "Write failed": "Ghi thất bại"
+    "Write failed": "Ghi thất bại",
+    "Invalid request id": "ID yêu cầu không hợp lệ",
+    "Log not found": "Không tìm thấy nhật ký",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "Dung lượng lưu trữ bộ nhớ đệm thấp phải ít nhất 1 MiB và nằm trong phạm vi byte an toàn",
+    "Low cache archive retention must be between 1 and 36500 days": "Thời gian lưu trữ bộ nhớ đệm thấp phải từ 1 đến 36500 ngày",
+    "Low cache archive switch must be true or false": "Công tắc lưu trữ bộ nhớ đệm thấp phải là true hoặc false",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "Ngưỡng tỷ lệ trúng bộ nhớ đệm thấp phải là số từ 0 đến 100",
+    "Minimum complete input must not be negative": "Đầu vào đầy đủ tối thiểu không được là số âm",
+    "No cache diagnosis is recorded for this request": "Không có chẩn đoán bộ nhớ đệm nào được ghi cho yêu cầu này"
   }
 }

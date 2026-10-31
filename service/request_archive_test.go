@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -110,6 +112,25 @@ func TestSaveFailedRequestArchiveSkipsLocalAndRateLimitedFailures(t *testing.T) 
 	requestArchiveCollectorFromContext(c.Request.Context()).recordUpstreamError(http.StatusTooManyRequests, "application/json", []byte(`{"error":"slow down"}`))
 	_, ok = saveFailedRequestArchive(c, relayInfo, types.NewOpenAIError(errors.New("rate limited"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests))
 	assert.False(t, ok, "a rate-limited upstream response must not be archived")
+}
+
+// 含完整请求正文的存档必须使用 0700 目录与 0600 文件，不依赖进程 umask。
+func TestWriteRequestArchiveUsesPrivatePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持 Unix 权限位")
+	}
+	dir := filepath.Join(t.TempDir(), "2026-01-01", "sample")
+	require.NoError(t, writeRequestArchive(dir, bytes.NewReader([]byte(`{"prompt":"secret"}`)), []byte(`{"error":"x"}`), []byte(`{"k":1}`)))
+
+	dirInfo, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
+
+	for _, name := range []string{"request.body", "upstream_error.txt", "meta.json"} {
+		info, statErr := os.Stat(filepath.Join(dir, name))
+		require.NoError(t, statErr)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s 必须为 0600", name)
+	}
 }
 
 func TestCleanupRequestArchivesAppliesDayAndCountLimits(t *testing.T) {

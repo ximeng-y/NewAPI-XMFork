@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "Срок хранения этого тела запроса истёк, прочитать его больше нельзя",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "Общий объём диска, занимаемый сохранёнными телами запросов. После его достижения новые образцы не сохраняются, а существующие хранятся до истечения срока.",
     "View request body": "Показать тело запроса",
-    "Write failed": "Ошибка записи"
+    "Write failed": "Ошибка записи",
+    "Invalid request id": "Неверный ID запроса",
+    "Log not found": "Журнал не найден",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "Ёмкость архива слабого кэша должна быть не менее 1 MiB и безопасно помещаться в байты",
+    "Low cache archive retention must be between 1 and 36500 days": "Срок хранения архива слабого кэша должен быть от 1 до 36500 дней",
+    "Low cache archive switch must be true or false": "Переключатель сохранения слабого кэша должен быть true или false",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "Порог доли попаданий в кэш должен быть числом от 0 до 100",
+    "Minimum complete input must not be negative": "Минимальный полный ввод не должен быть отрицательным",
+    "No cache diagnosis is recorded for this request": "Для этого запроса не записана диагностика кэша"
   }
 }

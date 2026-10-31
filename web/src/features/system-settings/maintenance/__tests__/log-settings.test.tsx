@@ -251,3 +251,21 @@ test('a negative sampling size is rejected and nothing is saved', async () => {
   await waitFor(() => expect(minInput).toHaveAttribute('aria-invalid', 'true'))
   expect(api.put).not.toHaveBeenCalled()
 })
+
+test('a retention beyond the backend maximum is rejected before saving', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const sampling = screen.getByRole('group', {
+    name: 'Low cache request sampling',
+  })
+  const retention = within(sampling).getByRole('spinbutton', {
+    name: 'Sample retention (days)',
+  })
+  expect(retention).toHaveAttribute('max', '36500')
+
+  fireEvent.change(retention, { target: { value: '36501' } })
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(retention).toHaveAttribute('aria-invalid', 'true'))
+  expect(api.put).not.toHaveBeenCalled()
+})

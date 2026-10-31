@@ -465,6 +465,9 @@ func JudgeLowCacheArchive(info *relaycommon.RelayInfo, settings operation_settin
 		decision.Reason = LowCacheArchiveReasonDisabled
 	case decision.InputTotal < int64(settings.LowCacheArchiveMinInputTokens):
 		decision.Reason = LowCacheArchiveReasonInputBelowMin
+	case !(hitRate < settings.LowCacheArchiveThresholdPercent):
+		// 阈值是严格小于，零命中同样受约束：阈值为 0 时不匹配任何请求
+		decision.Reason = LowCacheArchiveReasonRateNotLow
 	case !LowCacheArchiveResponseComplete(info):
 		decision.Reason = LowCacheArchiveReasonUsageUnknown
 	default:

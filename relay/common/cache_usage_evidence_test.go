@@ -88,6 +88,21 @@ func TestObserveGeminiPayloadTreatsMissingCachedCountAsUnknown(t *testing.T) {
 	assert.True(t, withCache.CacheUsage.Reliable())
 }
 
+// Gemini SSE 后帧省略 toolUsePromptTokenCount 时，必须沿用前帧已报告的分量。
+func TestObserveGeminiPayloadKeepsEarlierToolUseTokens(t *testing.T) {
+	info := &RelayInfo{}
+	info.ObserveGeminiPayload([]byte(`{"usageMetadata":{"promptTokenCount":9000,"toolUsePromptTokenCount":9000,"cachedContentTokenCount":5000}}`))
+	require.NotNil(t, info.CacheUsage)
+	require.Equal(t, int64(18000), info.CacheUsage.InputTokensTotal)
+
+	info.ObserveGeminiPayload([]byte(`{"usageMetadata":{"promptTokenCount":9000}}`))
+	assert.Equal(t, int64(18000), info.CacheUsage.InputTokensTotal, "尾帧缺省的工具分量不能把分母降到 9000")
+	assert.Equal(t, int64(5000), info.CacheUsage.CacheReadTokens)
+	rate, ok := info.CacheUsage.HitRatePercent()
+	require.True(t, ok)
+	assert.InDelta(t, 27.78, rate, 0.01)
+}
+
 // retry 之间必须清空上一次尝试的证据。
 func TestResetCacheUsageEvidenceClearsPreviousAttempt(t *testing.T) {
 	info := &RelayInfo{}

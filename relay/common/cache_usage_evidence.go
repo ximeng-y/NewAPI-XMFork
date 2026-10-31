@@ -29,6 +29,12 @@ type CacheUsageEvidence struct {
 	Estimated bool
 	// Completed 表示已经观察到原生完成事件。
 	Completed bool
+	// Gemini 的完整输入由 prompt 与 tool 两个分量组成；SSE 后帧可能只报告其中
+	// 一个分量，因此按字段存在性分别记住最近一次明确值再求和。
+	geminiPromptTokens    int64
+	geminiPromptReported  bool
+	geminiToolUseTokens   int64
+	geminiToolUseReported bool
 }
 
 // ResetCacheUsageEvidence 清空本次尝试的缓存证据，避免 retry 之间互相污染。
@@ -276,12 +282,22 @@ func (info *RelayInfo) ObserveGeminiPayload(raw []byte) {
 	if metadata.CachedContentTokenCount != nil {
 		evidence.observeCacheRead(*metadata.CachedContentTokenCount)
 	}
-	// 完整输入遵循既有 canonical 语义：promptTokenCount + toolUsePromptTokenCount，
-	// 后者缺失按 0，与 billing canonical 一致。cachedContentTokenCount 是子集，不重复相加。
+	// 完整输入遵循既有 canonical 语义：promptTokenCount + toolUsePromptTokenCount。
+	// Gemini SSE 后帧可能省略之前已上报的分量（见 relaykit/dto/usage_merge_test.go），
+	// 因此两个分量分别按字段存在性记忆，缺失时沿用前帧值；cachedContentTokenCount
+	// 是子集，不重复相加。
 	if metadata.PromptTokenCount != nil {
-		total := *metadata.PromptTokenCount
-		if metadata.ToolUsePromptTokenCount != nil {
-			total += *metadata.ToolUsePromptTokenCount
+		evidence.geminiPromptTokens = *metadata.PromptTokenCount
+		evidence.geminiPromptReported = true
+	}
+	if metadata.ToolUsePromptTokenCount != nil {
+		evidence.geminiToolUseTokens = *metadata.ToolUsePromptTokenCount
+		evidence.geminiToolUseReported = true
+	}
+	if evidence.geminiPromptReported {
+		total := evidence.geminiPromptTokens
+		if evidence.geminiToolUseReported {
+			total += evidence.geminiToolUseTokens
 		}
 		evidence.observeInputTotal(total)
 	}

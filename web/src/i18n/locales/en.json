@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "This request body sample has expired and can no longer be read",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.",
     "View request body": "View request body",
-    "Write failed": "Write failed"
+    "Write failed": "Write failed",
+    "Invalid request id": "Invalid request id",
+    "Log not found": "Log not found",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "Low cache archive capacity must be at least 1 MiB and fit safely in bytes",
+    "Low cache archive retention must be between 1 and 36500 days": "Low cache archive retention must be between 1 and 36500 days",
+    "Low cache archive switch must be true or false": "Low cache archive switch must be true or false",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "Low cache hit-rate threshold must be a number between 0 and 100",
+    "Minimum complete input must not be negative": "Minimum complete input must not be negative",
+    "No cache diagnosis is recorded for this request": "No cache diagnosis is recorded for this request"
   }
 }

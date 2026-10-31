@@ -54,9 +54,11 @@ const logSettingsSchema = z.object({
     user_export_enabled: z.boolean(),
     max_range_days: z.number().int().min(1),
     low_cache_archive_enabled: z.boolean(),
+    // 后端同样允许 0 到 100，且要求严格小于；0 与小数命中率比较必须保留精度
     low_cache_archive_threshold_percent: z.number().min(0).max(100),
     low_cache_archive_min_input_tokens: z.number().int().min(0),
-    low_cache_archive_retention_days: z.number().int().min(1),
+    // 后端上限 36500 天，与实际可表示的保留时间一致
+    low_cache_archive_retention_days: z.number().int().min(1).max(36500),
     low_cache_archive_max_storage_mib: z.number().int().min(1),
   }),
 })
@@ -344,6 +346,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       <Input
                         type='number'
                         min={1}
+                        max={36500}
                         step={1}
                         {...safeNumberFieldProps(field)}
                       />

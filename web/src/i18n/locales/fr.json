@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "Cet échantillon du corps de la requête a expiré et ne peut plus être lu",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "Espace disque total occupé par les corps de requête enregistrés. Une fois la limite atteinte, les nouveaux échantillons sont ignorés et les existants sont conservés jusqu'à expiration.",
     "View request body": "Voir le corps de la requête",
-    "Write failed": "Échec de l'écriture"
+    "Write failed": "Échec de l'écriture",
+    "Invalid request id": "ID de requête invalide",
+    "Log not found": "Journal introuvable",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "La capacité de l'archive du cache faible doit être d'au moins 1 MiB et tenir dans les limites d'octets sûres",
+    "Low cache archive retention must be between 1 and 36500 days": "La conservation de l'archive du cache faible doit être comprise entre 1 et 36500 jours",
+    "Low cache archive switch must be true or false": "Le commutateur d'archivage du cache faible doit être true ou false",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "Le seuil du taux de succès du cache faible doit être un nombre entre 0 et 100",
+    "Minimum complete input must not be negative": "L'entrée complète minimale ne doit pas être négative",
+    "No cache diagnosis is recorded for this request": "Aucun diagnostic de cache n'est enregistré pour cette requête"
   }
 }

@@ -29,7 +29,7 @@ func lowCacheTestInfo(cacheRead, inputTotal int64) *common.RelayInfo {
 	return info
 }
 
-// 阈值是严格小于：命中率正好等于阈值不算低命中。
+// 阈值是严格小于：命中率正好等于阈值不算低命中；阈值 0 时不匹配任何请求。
 func TestJudgeLowCacheArchiveThresholdIsStrict(t *testing.T) {
 	settings := lowCacheTestSettings()
 
@@ -42,6 +42,17 @@ func TestJudgeLowCacheArchiveThresholdIsStrict(t *testing.T) {
 	below := JudgeLowCacheArchive(lowCacheTestInfo(4999, 10000), settings)
 	assert.Equal(t, LowCacheClassificationLowHit, below.Classification)
 	assert.True(t, below.ShouldSave)
+}
+
+// 阈值为 0 时，显式零命中也保留诊断，但绝不满足严格小于条件。
+func TestJudgeLowCacheArchiveZeroThresholdSamplesNothing(t *testing.T) {
+	settings := lowCacheTestSettings()
+	settings.LowCacheArchiveThresholdPercent = 0
+
+	decision := JudgeLowCacheArchive(lowCacheTestInfo(0, 8192), settings)
+	assert.Equal(t, LowCacheClassificationZeroHit, decision.Classification)
+	assert.False(t, decision.ShouldSave, "命中率 0 不严格小于阈值 0")
+	assert.Equal(t, LowCacheArchiveReasonRateNotLow, decision.Reason)
 }
 
 // 明确上报的 0 读取判为 zero_hit，但仍需满足最小完整输入。

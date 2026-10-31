@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "該請求體留樣已過期，無法再查看",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "已保存請求體佔用的磁碟空間上限。達到上限後不再接受新的留樣，已有留樣保留至過期。",
     "View request body": "查看請求體",
-    "Write failed": "寫入失敗"
+    "Write failed": "寫入失敗",
+    "Invalid request id": "無效的請求 ID",
+    "Log not found": "日誌不存在",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "低緩存留樣容量必須至少為 1 MiB，且換算後的位元組數在安全範圍內",
+    "Low cache archive retention must be between 1 and 36500 days": "低緩存留樣保留時長必須在 1 到 36500 天之間",
+    "Low cache archive switch must be true or false": "低緩存留樣開關必須為 true 或 false",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "低緩存命中率閾值必須是 0 到 100 之間的數字",
+    "Minimum complete input must not be negative": "最小完整輸入不能為負數",
+    "No cache diagnosis is recorded for this request": "該請求沒有記錄緩存診斷"
   }
 }

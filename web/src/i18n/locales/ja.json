@@ -7402,6 +7402,14 @@
     "This request body sample has expired and can no longer be read": "このリクエストボディの保存は有効期限が切れており、表示できません",
     "Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.": "保存されたリクエストボディが使用するディスク容量の上限です。上限に達すると新しい保存は行わず、既存の保存は有効期限まで保持します。",
     "View request body": "リクエストボディを表示",
-    "Write failed": "書き込み失敗"
+    "Write failed": "書き込み失敗",
+    "Invalid request id": "無効なリクエスト ID",
+    "Log not found": "ログが見つかりません",
+    "Low cache archive capacity must be at least 1 MiB and fit safely in bytes": "低キャッシュ保存の容量は少なくとも 1 MiB で、バイト換算後も安全な範囲に収まる必要があります",
+    "Low cache archive retention must be between 1 and 36500 days": "低キャッシュ保存の保持期間は 1 から 36500 日の間である必要があります",
+    "Low cache archive switch must be true or false": "低キャッシュ保存スイッチは true または false である必要があります",
+    "Low cache hit-rate threshold must be a number between 0 and 100": "低キャッシュヒット率のしきい値は 0 から 100 の数値である必要があります",
+    "Minimum complete input must not be negative": "最小の完全な入力は負の値にできません",
+    "No cache diagnosis is recorded for this request": "このリクエストにはキャッシュ診断が記録されていません"
   }
 }
