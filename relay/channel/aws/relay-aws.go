@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -158,6 +159,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
 			}
 			a.AwsReq = awsReq
+			registerAwsLowCacheSend(c, info, awsReq.ModelId, awsReq.Body)
 			return nil, nil
 		} else {
 			awsReq := &bedrockruntime.InvokeModelInput{
@@ -170,9 +172,22 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 				return nil, types.NewError(errors.Wrap(err, "marshal aws request fail"), types.ErrorCodeBadRequestBody)
 			}
 			a.AwsReq = awsReq
+			registerAwsLowCacheSend(c, info, awsReq.ModelId, awsReq.Body)
 			return nil, nil
 		}
 	}
+}
+
+// registerAwsLowCacheSend 为 Bedrock Claude SDK 路径登记发送边界采集。这条路径
+// 绕过公共 HTTP，正文与模型 ID 以最终 SDK 请求为准。
+func registerAwsLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, modelID *string, body []byte) {
+	if info == nil || !info.LowCacheTextRequestInScope() || modelID == nil {
+		return
+	}
+	info.SetLowCacheOutboundIdentityWithFormat(*modelID, relaycommon.LowCacheFormatBedrockClaude)
+	service.RegisterLowCacheSend(c, info, "", func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}, int64(len(body)))
 }
 
 // buildAwsRequestBody prepares the payload for AWS requests, applying passthrough rules when enabled.

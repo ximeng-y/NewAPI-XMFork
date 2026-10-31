@@ -70,6 +70,63 @@ export interface LowCacheLogInfo {
   archive: LowCacheArchiveInfo
 }
 
+/** Body source inside a diagnosis package. */
+export type LowCacheBodySource = 'client' | 'upstream'
+
+/** Availability of one body source copied into the diagnosis package. */
+export type LowCacheSourceState =
+  | 'saved'
+  | 'pending'
+  | 'not_captured'
+  | 'write_failed'
+  | 'capacity_full'
+  | 'queue_full'
+  | 'not_recorded'
+
+export interface LowCacheSourceView {
+  state: LowCacheSourceState
+  reason?: string
+  original_bytes: number
+  gzip_bytes?: number
+}
+
+/** History completeness of a diagnosis package. */
+export type LowCacheHistoryState =
+  | 'ready'
+  | 'partial'
+  | 'disabled'
+  | 'unavailable'
+  | 'not_recorded'
+
+/** One request item (the current miss or a previous request) in a package. */
+export interface LowCacheArchiveItemView {
+  item_id: string
+  request_id?: string
+  attempt: number
+  sequence?: number
+  sent_at?: number
+  status?: string
+  channel_id?: number
+  user_id?: number
+  token_id?: number
+  client_model?: string
+  route_model?: string
+  actual_model?: string
+  format?: string
+  classification?: LowCacheClassification
+  cache_read_tokens: number | null
+  input_tokens_total: number | null
+  hit_rate_percent: number | null
+  client: LowCacheSourceView
+  upstream: LowCacheSourceView
+}
+
+/** Query for one item and body source of the same diagnosis package. */
+export interface LowCacheRequestBodySelection {
+  item_id: string
+  source: LowCacheBodySource
+}
+
 /** Response of GET /api/log/request-body/:request_id. */
 export interface LowCacheRequestBodyData {
   request_id: string
@@ -83,6 +140,17 @@ export interface LowCacheRequestBodyData {
   reason?: string
   original_body_bytes?: number
   body?: string
+  archive_version?: number
+  history_state?: LowCacheHistoryState
+  history_requested?: number | null
+  history_candidate_count?: number
+  history_available?: number
+  history_reason?: string
+  items?: LowCacheArchiveItemView[]
+  selected_item_id?: string
+  selected_source?: LowCacheBodySource
+  body_state?: LowCacheSourceState
+  body_reason?: string
 }
 
 // ============================================================================

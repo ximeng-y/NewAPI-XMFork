@@ -16,8 +16,10 @@ const (
 	LowCacheArchiveMinInputTokensOptionKey  = "log_setting.low_cache_archive_min_input_tokens"
 	LowCacheArchiveRetentionDaysOptionKey   = "log_setting.low_cache_archive_retention_days"
 	LowCacheArchiveMaxStorageMiBOptionKey   = "log_setting.low_cache_archive_max_storage_mib"
+	LowCacheArchiveHistoryCountOptionKey    = "log_setting.low_cache_archive_history_count"
 	lowCacheArchiveMaxRetentionDays         = 36500
 	lowCacheArchiveMaxSafelyRepresentableMi = 1 << 42
+	lowCacheArchiveMaxHistoryCount          = 20
 )
 
 // LogSetting limits how far regular users can reach into usage logs and holds
@@ -44,6 +46,10 @@ type LogSetting struct {
 	LowCacheArchiveRetentionDays int `json:"low_cache_archive_retention_days"`
 	// LowCacheArchiveMaxStorageMiB caps the on-disk bytes used by samples.
 	LowCacheArchiveMaxStorageMiB int `json:"low_cache_archive_max_storage_mib"`
+	// LowCacheArchiveHistoryCount is how many earlier requests of the same
+	// channel and final model are kept for comparison in a diagnosis package.
+	// 0 keeps the current request bodies but records no history.
+	LowCacheArchiveHistoryCount int `json:"low_cache_archive_history_count"`
 }
 
 var logSetting = LogSetting{
@@ -55,6 +61,7 @@ var logSetting = LogSetting{
 	LowCacheArchiveMinInputTokens:   4096,
 	LowCacheArchiveRetentionDays:    7,
 	LowCacheArchiveMaxStorageMiB:    1024,
+	LowCacheArchiveHistoryCount:     5,
 }
 
 func init() {
@@ -78,6 +85,7 @@ type LogSettingSnapshot struct {
 	LowCacheArchiveMinInputTokens   int
 	LowCacheArchiveRetentionDays    int
 	LowCacheArchiveMaxStorageMiB    int
+	LowCacheArchiveHistoryCount     int
 }
 
 // GetLowCacheArchiveSnapshot copies the low cache archive settings under the
@@ -91,7 +99,15 @@ func GetLowCacheArchiveSnapshot() LogSettingSnapshot {
 		LowCacheArchiveMinInputTokens:   logSetting.LowCacheArchiveMinInputTokens,
 		LowCacheArchiveRetentionDays:    logSetting.LowCacheArchiveRetentionDays,
 		LowCacheArchiveMaxStorageMiB:    logSetting.LowCacheArchiveMaxStorageMiB,
+		LowCacheArchiveHistoryCount:     logSetting.LowCacheArchiveHistoryCount,
 	}
+}
+
+// LowCacheArchiveHistoryCountClamped returns the history count clamped to the
+// supported range, so a stored value from an older or patched configuration
+// cannot exceed the archive read limit.
+func (s LogSettingSnapshot) LowCacheArchiveHistoryCountClamped() int {
+	return min(max(s.LowCacheArchiveHistoryCount, 0), lowCacheArchiveMaxHistoryCount)
 }
 
 // LowCacheArchiveMaxStorageBytes returns the capacity in bytes.
@@ -122,7 +138,8 @@ func IsLowCacheArchiveOption(key string) bool {
 		LowCacheArchiveThresholdOptionKey,
 		LowCacheArchiveMinInputTokensOptionKey,
 		LowCacheArchiveRetentionDaysOptionKey,
-		LowCacheArchiveMaxStorageMiBOptionKey:
+		LowCacheArchiveMaxStorageMiBOptionKey,
+		LowCacheArchiveHistoryCountOptionKey:
 		return true
 	}
 	return false
@@ -159,6 +176,12 @@ func ValidateLowCacheArchiveOption(key string, value string) error {
 		mib, err := strconv.Atoi(value)
 		if err != nil || mib < 1 || mib > lowCacheArchiveMaxSafelyRepresentableMi {
 			return common.NewMessage("Low cache archive capacity must be at least 1 MiB and fit safely in bytes")
+		}
+		return nil
+	case LowCacheArchiveHistoryCountOptionKey:
+		count, err := strconv.Atoi(value)
+		if err != nil || count < 0 || count > lowCacheArchiveMaxHistoryCount {
+			return common.NewMessage("Low cache archive history count must be an integer between 0 and 20")
 		}
 		return nil
 	}

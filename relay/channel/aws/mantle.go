@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/gin-gonic/gin"
@@ -93,10 +94,14 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	if err != nil {
 		return nil, fmt.Errorf("marshal AWS Mantle request: %w", err)
 	}
+	// 重建后的正文才是实际发送内容，诊断身份必须覆盖更早的 handler 值
+	info.SetLowCacheOutboundIdentityWithFormat(model, relaycommon.LowCacheFormatBedrockClaude)
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create AWS Mantle request: %w", err)
 	}
+	// Mantle 不经 DoApiRequest，需在此登记同一发送边界采集
+	service.RegisterLowCacheSend(c, info, req.URL.Path, req.GetBody, req.ContentLength)
 	channel.SetupApiRequestHeader(info, c, &req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")

@@ -144,6 +144,8 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 		}
 	}
 
+	// 第二阶段转换与覆盖已全部完成，快照最终 Responses 正文身份
+	info.SetLowCacheOutboundIdentity(relaycommon.LowCacheTopLevelModel(jsonData))
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

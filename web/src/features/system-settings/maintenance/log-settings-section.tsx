@@ -60,6 +60,8 @@ const logSettingsSchema = z.object({
     // 后端上限 36500 天，与实际可表示的保留时间一致
     low_cache_archive_retention_days: z.number().int().min(1).max(36500),
     low_cache_archive_max_storage_mib: z.number().int().min(1),
+    // 后端范围 0..20；0 关闭历史，不关闭本次正文采集
+    low_cache_archive_history_count: z.number().int().min(0).max(20),
   }),
 })
 
@@ -75,6 +77,7 @@ type LogSettingsSectionProps = {
     'log_setting.low_cache_archive_min_input_tokens': number
     'log_setting.low_cache_archive_retention_days': number
     'log_setting.low_cache_archive_max_storage_mib': number
+    'log_setting.low_cache_archive_history_count': number
   }
 }
 
@@ -103,6 +106,8 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.low_cache_archive_retention_days'],
         low_cache_archive_max_storage_mib:
           props.defaultValues['log_setting.low_cache_archive_max_storage_mib'],
+        low_cache_archive_history_count:
+          props.defaultValues['log_setting.low_cache_archive_history_count'],
       },
     }),
     [props.defaultValues]
@@ -143,6 +148,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       [
         'log_setting.low_cache_archive_max_storage_mib',
         values.log_setting.low_cache_archive_max_storage_mib,
+      ],
+      [
+        'log_setting.low_cache_archive_history_count',
+        values.log_setting.low_cache_archive_history_count,
       ],
     ] as const
     for (const [key, value] of changes) {
@@ -273,7 +282,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       <FormLabel>{t('Sample request bodies')}</FormLabel>
                       <FormDescription>
                         {t(
-                          'Save the client request body of text generation requests whose cache hit rate is below the threshold, so the cache miss can be investigated later.'
+                          'Save the client request body and the final upstream request body of text generation requests whose cache hit rate is below the threshold, so the cache miss can be investigated later. Requests that are not sampled are still kept briefly for comparison.'
                         )}
                       </FormDescription>
                     </SettingsSwitchContent>
@@ -376,7 +385,31 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'Total disk space taken by saved request bodies. Once it is reached, new samples are skipped and existing ones are kept until they expire.'
+                        'Total disk space taken by saved diagnosis packages. Once it is reached, new samples are skipped and existing ones are kept until they expire. A separate temporary buffer, capped at 128 MiB or this limit if smaller, keeps recent requests for comparison.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='log_setting.low_cache_archive_history_count'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Previous requests to keep')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={20}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Earlier requests of the same channel and final model kept for comparison, newest first. Defaults to 5; 0 turns history off while the current request bodies are still saved. Allowed range 0 to 20.'
                       )}
                     </FormDescription>
                     <FormMessage />

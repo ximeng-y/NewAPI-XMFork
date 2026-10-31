@@ -56,6 +56,7 @@ const defaultOperationsSettings: OperationsSettings = {
   'log_setting.low_cache_archive_min_input_tokens': 4096,
   'log_setting.low_cache_archive_retention_days': 7,
   'log_setting.low_cache_archive_max_storage_mib': 1024,
+  'log_setting.low_cache_archive_history_count': 5,
   'performance_setting.disk_cache_enabled': false,
   'performance_setting.disk_cache_threshold_mb': 10,
   'performance_setting.disk_cache_max_size_mb': 1024,

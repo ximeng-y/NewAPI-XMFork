@@ -55,6 +55,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 			return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
 		body := common.NewReplayableBodyReader(storage)
+		info.SetLowCacheOutboundIdentityFromClient()
 		return adaptor, body, io.NopCloser(body), nil
 	}
 
@@ -79,6 +80,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 	}
 
 	logger.LogDebug(c, "requestBody: %s", jsonData)
+	info.SetLowCacheOutboundIdentity(relaycommon.LowCacheTopLevelModel(jsonData))
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
