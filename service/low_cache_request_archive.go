@@ -191,9 +191,6 @@ type lowCacheArchiveMeta struct {
 	History          []lowCacheArchiveRequestMeta `json:"history,omitempty"`
 }
 
-// lowCacheRecentReasonPending 表示来源仍在后台写入，读取方应稍后重试。
-const lowCacheRecentReasonPending = "pending"
-
 type lowCacheArchiveJob struct {
 	ref           string
 	finalDir      string
@@ -204,6 +201,8 @@ type lowCacheArchiveJob struct {
 	capture       *lowCacheRecentArchiveCapture
 	// extraBytes 统计本次包内历史与上游来源实际写入的 gzip 字节。
 	extraBytes int64
+	// recentTimedOut 表示有近期项未在等待预算内写完，未完成的来源不能留下 pending。
+	recentTimedOut bool
 }
 
 var (
@@ -294,8 +293,10 @@ func ShutdownLowCacheArchive() {
 		case <-done:
 		case <-time.After(lowCacheArchiveShutdownGrace):
 			common.SysError(common.LogText("low cache archive shutdown timed out, dropping queued jobs"))
-			lowCacheArchiveDropQueued()
 		}
+		// 不论是否在预算内退出，队列里剩余的任务都要结算，否则正文句柄与
+		// 近期引用不会被释放。
+		lowCacheArchiveDropQueued()
 	})
 }
 
@@ -390,9 +391,13 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 
 	// 等待本次与候选的近期写盘有界完成；不发生在请求主线上
 	if job.capture != nil {
-		waitLowCacheRecentItem(job.capture.Current, 0)
+		if !waitLowCacheRecentItem(job.capture.Current, 0) {
+			job.recentTimedOut = true
+		}
 		for _, candidate := range job.capture.Candidates {
-			waitLowCacheRecentItem(candidate, 0)
+			if !waitLowCacheRecentItem(candidate, 0) {
+				job.recentTimedOut = true
+			}
 		}
 	}
 	job.refreshMetaFromCapture()
@@ -452,6 +457,9 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 	gzipBytes := capped.written
 	job.meta.GzipBodyBytes = gzipBytes
 	if job.meta.Current != nil {
+		// 本次客户端正文由 job.body 直接写入，写入成功即可读
+		job.meta.Current.Client.State = LowCacheArchiveSourceStateSaved
+		job.meta.Current.Client.Reason = ""
 		job.meta.Current.Client.GzipBytes = gzipBytes
 		job.meta.Current.Client.OriginalBytes = written
 	}
@@ -528,13 +536,14 @@ func (job *lowCacheArchiveJob) writeCapturedSource(item *lowCacheRecentItem, sou
 		srcPath = snapshot.ClientPath
 	}
 	if captured.State != lowCacheRecentSourceSaved {
-		meta.State = captured.State
-		if meta.State == "" {
-			meta.State = LowCacheArchiveSourceStatePending
-			meta.Reason = lowCacheRecentReasonPending
-		} else {
-			meta.Reason = captured.Reason
+		if captured.State == "" || job.recentTimedOut {
+			// 等待预算内没有写完：包已发布，不能留下永远 pending 的来源
+			meta.State = LowCacheArchiveSourceStateWriteFailed
+			meta.Reason = "incomplete_body"
+			return
 		}
+		meta.State = captured.State
+		meta.Reason = captured.Reason
 		return
 	}
 	written, err := lowCacheRecentCopyFile(srcPath, dstPath, remaining)
@@ -867,7 +876,7 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 				ClientModel: relayInfo.LowCacheDiagnostic.ClientModel,
 				RouteModel:  relayInfo.GetUpstreamModelName(),
 				ActualModel: relayInfo.LowCacheDiagnostic.ActualModel,
-				Format:      string(relayInfo.GetFinalRequestRelayFormat()),
+				Format:      string(relayInfo.LowCacheOutboundFormat()),
 				Cache: &lowCacheArchiveCacheMeta{
 					Source:         decision.Source,
 					CacheRead:      decision.CacheRead,
@@ -876,7 +885,7 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 					Classification: decision.Classification,
 				},
 				Client:   lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStatePending},
-				Upstream: lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStatePending},
+				Upstream: lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStateNotCaptured},
 			},
 		},
 	}

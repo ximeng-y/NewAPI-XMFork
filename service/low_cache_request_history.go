@@ -449,7 +449,8 @@ func cleanupLowCacheRecent() {
 	lowCacheRecentMu.Unlock()
 
 	removeLowCacheRecentDirs(dirs)
-	_ = os.RemoveAll(lowCacheRecentTempRoot())
+	// 临时目录属于正在写入的 job，不能在这里整体删除；启动与停机时会清空
+	// 整个近期缓冲，足以回收异常退出留下的残留。
 }
 
 // InitLowCacheRequestCapture 在取得 RelayInfo 后建立本业务请求的采集上下文，
@@ -702,7 +703,7 @@ func RegisterLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, finalURL 
 	attempt.sent = true
 	clientModel := info.LowCacheDiagnostic.ClientModel
 	actualModel := info.LowCacheDiagnostic.ActualModel
-	finalFormat := info.GetFinalRequestRelayFormat()
+	finalFormat := info.LowCacheOutboundFormat()
 	identityKnown := info.LowCacheDiagnostic.ActualKnown && actualModel != "" && finalFormat != ""
 	attempt.mu.Unlock()
 
@@ -791,7 +792,12 @@ func RegisterLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, finalURL 
 	attempt.mu.Unlock()
 
 	if !started {
-		lowCacheRecentDiscard(&lowCacheRecentJob{item: item}, lowCacheRecentSourceCapacityFull, lowCacheRecentReasonCapacityFull)
+		// 未计入预算时也要关闭已打开的来源 reader，避免磁盘正文句柄长期占用
+		lowCacheRecentDiscard(&lowCacheRecentJob{
+			item:     item,
+			client:   clientReader,
+			upstream: upstreamReader,
+		}, lowCacheRecentSourceCapacityFull, lowCacheRecentReasonCapacityFull)
 		return
 	}
 

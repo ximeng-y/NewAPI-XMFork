@@ -52,6 +52,18 @@ func (info *RelayInfo) SetLowCacheOutboundIdentityWithFormat(model string, forma
 	identity.ActualKnown = identity.ActualModel != "" && identity.FinalFormat != ""
 }
 
+// LowCacheOutboundFormat 返回最终上游正文协议。Bedrock 等不走转换链末项的
+// 路径以登记时固定的协议为准，避免把 SDK 正文当成普通 Claude 正文。
+func (info *RelayInfo) LowCacheOutboundFormat() types.RelayFormat {
+	if info == nil {
+		return ""
+	}
+	if info.LowCacheDiagnostic.FinalFormat != "" {
+		return info.LowCacheDiagnostic.FinalFormat
+	}
+	return info.GetFinalRequestRelayFormat()
+}
+
 // SetLowCacheOutboundIdentityFromClient 用于透传：正文保持客户端原样，
 // 实际模型即客户端模型，协议为当前不转换的最终协议。
 func (info *RelayInfo) SetLowCacheOutboundIdentityFromClient() {
