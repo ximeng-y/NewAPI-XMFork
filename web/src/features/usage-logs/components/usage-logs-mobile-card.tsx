@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Cell, type Table } from '@tanstack/react-table'
-import { Database } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -32,6 +32,7 @@ import { cn } from '@/lib/utils'
 
 import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
+import type { FoldableLog } from '../lib/log-folding'
 import { TASK_MOBILE_SUMMARY_FIELDS } from '../lib/task-mobile-layout'
 import type { LogCategory } from '../types'
 import { CommonLogMobileCard } from './common-log-mobile-card'
@@ -289,6 +290,7 @@ export function UsageLogsMobileList<TData>({
           | number
           | undefined
         const tintClass = logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        const fold = (row.original as FoldableLog).fold
 
         return (
           <div
@@ -297,14 +299,45 @@ export function UsageLogsMobileList<TData>({
               logCategory === 'common'
                 ? 'border-border/60 bg-card min-w-0 rounded-xl border p-3.5'
                 : 'border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0',
+              row.depth > 0 && logCategory === 'common' && 'ml-4 border-dashed',
               tintClass
             )}
           >
             {logCategory === 'common' && (
-              <CommonLogMobileCard
-                log={row.original as UsageLog}
-                cells={cells}
-              />
+              <>
+                {fold && (
+                  <button
+                    type='button'
+                    className='text-muted-foreground hover:text-foreground focus-visible:ring-ring mb-2 flex min-h-8 items-center gap-1 rounded-md text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none'
+                    aria-expanded={row.getIsExpanded()}
+                    aria-label={
+                      fold.kind === 'chain'
+                        ? t('Show retry failures')
+                        : t('Show repeated failures')
+                    }
+                    onClick={() => row.toggleExpanded()}
+                  >
+                    {row.getIsExpanded() ? (
+                      <ChevronDown className='size-4' aria-hidden='true' />
+                    ) : (
+                      <ChevronRight className='size-4' aria-hidden='true' />
+                    )}
+                    <span>
+                      {fold.kind === 'chain'
+                        ? t('{{count}} failed attempts', {
+                            count: fold.count,
+                          })
+                        : t('{{count}} repeated failures', {
+                            count: fold.count,
+                          })}
+                    </span>
+                  </button>
+                )}
+                <CommonLogMobileCard
+                  log={row.original as UsageLog}
+                  cells={cells}
+                />
+              </>
             )}
             {logCategory === 'task' && <TaskLogsCard cells={cells} />}
             {logCategory === 'drawing' && <DrawingLogsCard cells={cells} />}

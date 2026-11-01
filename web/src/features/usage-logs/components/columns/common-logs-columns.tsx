@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  Sparkles,
+  KeyRound,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -66,6 +72,7 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import type { FoldableLog } from '../../lib/log-folding'
 import {
   isDisplayableLogType,
   isTimingLogType,
@@ -362,22 +369,70 @@ export function useCommonLogsColumns(
         accessorKey: 'created_at',
         header: t('Time'),
         cell: ({ row }) => {
-          const log = row.original
+          const log = row.original as FoldableLog
           const timestamp = row.getValue('created_at') as number
           const config = getLogTypeConfig(log.type)
+          const fold = log.fold
 
           return (
-            <div className='flex min-w-0 flex-col gap-0.5'>
-              <span className='truncate font-mono text-xs tabular-nums'>
-                {formatTimestampToDate(timestamp)}
-              </span>
-              <StatusBadge
-                label={t(config.label)}
-                variant={config.color as StatusBadgeProps['variant']}
-                size='sm'
-                copyable={false}
-                className='-ml-1.5 !text-xs [&_span]:!text-xs'
-              />
+            <div
+              className={cn('flex min-w-0 flex-col gap-0.5', {
+                'pl-4': row.depth > 0,
+              })}
+            >
+              <div className='flex min-w-0 items-center gap-1'>
+                {fold && (
+                  <button
+                    type='button'
+                    className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm transition-colors focus-visible:ring-2 focus-visible:outline-none'
+                    aria-expanded={row.getIsExpanded()}
+                    aria-label={
+                      fold.kind === 'chain'
+                        ? t('Show retry failures')
+                        : t('Show repeated failures')
+                    }
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      row.toggleExpanded()
+                    }}
+                  >
+                    {row.getIsExpanded() ? (
+                      <ChevronDown className='size-3.5' aria-hidden='true' />
+                    ) : (
+                      <ChevronRight className='size-3.5' aria-hidden='true' />
+                    )}
+                  </button>
+                )}
+                <span className='truncate font-mono text-xs tabular-nums'>
+                  {formatTimestampToDate(timestamp)}
+                </span>
+              </div>
+              <div className='flex min-w-0 items-center gap-1'>
+                <StatusBadge
+                  label={t(config.label)}
+                  variant={config.color as StatusBadgeProps['variant']}
+                  size='sm'
+                  copyable={false}
+                  className='-ml-1.5 !text-xs [&_span]:!text-xs'
+                />
+                {fold && (
+                  <StatusBadge
+                    label={
+                      fold.kind === 'chain'
+                        ? t('{{count}} failed attempts', {
+                            count: fold.count,
+                          })
+                        : t('{{count}} repeated failures', {
+                            count: fold.count,
+                          })
+                    }
+                    variant={fold.kind === 'chain' ? 'warning' : 'neutral'}
+                    size='sm'
+                    copyable={false}
+                    className='!text-xs [&_span]:!text-xs'
+                  />
+                )}
+              </div>
             </div>
           )
         },

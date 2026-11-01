@@ -168,6 +168,10 @@ export interface ToolSurchargeItem {
 }
 
 export interface LogOtherData {
+  // Error rows (type=5) record the relay failure they stand for.
+  error_code?: string
+  error_type?: string
+  status_code?: number
   admin_info?: {
     request_policy?: PolicyEvent[]
     is_multi_key?: boolean

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -42,9 +42,11 @@ import {
   LOG_TYPE_ALL_VALUE,
   LOG_TYPE_ENUM,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
+import { foldErrorLogs, type FoldableLog } from '../lib/log-folding'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
@@ -198,7 +200,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     },
   })
 
-  const logs = data?.items || []
+  const items = data?.items
   const columns = useColumnsByCategory(
     logCategory,
     isAdmin,
@@ -206,10 +208,18 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     showBillingSource
   )
   const isLoadingData = isLoading || (isFetching && !data)
+  // Repeated failures fold into one row for every common-log viewer: the
+  // grouping keys (request id, channel id, model, error code) are all in the
+  // payload the log owner already receives.
+  const rows = useMemo<FoldableLog[]>(() => {
+    const logs = (items ?? []) as UsageLog[]
+    if (logCategory === 'common') return foldErrorLogs(logs)
+    return logs
+  }, [logCategory, items])
 
-  const { table } = useDataTable({
-    data: logs as Record<string, unknown>[],
-    columns: columns as ColumnDef<Record<string, unknown>>[],
+  const { table } = useDataTable<FoldableLog>({
+    data: rows,
+    columns,
     columnFilters,
     columnVisibilityStorageKey: getColumnVisibilityStorageKey(
       logCategory,
@@ -223,6 +233,11 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     manualFiltering: true,
     totalCount: data?.total || 0,
     ensurePageInRange,
+    // Fold parents and their hidden rows are keyed by the log id, so a fold
+    // opened on one page never applies to an unrelated row on the next.
+    getRowId: (row) => String(row.id),
+    getSubRows: (row) => row.children,
+    withExpandedRowModel: true,
   })
 
   const isCommon = logCategory === 'common'
