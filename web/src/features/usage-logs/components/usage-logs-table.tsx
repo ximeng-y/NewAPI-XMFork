@@ -46,7 +46,7 @@ import type { UsageLog } from '../data/schema'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
-import { foldErrorLogs, type FoldableLog } from '../lib/log-folding'
+import { foldErrorLogs, foldRowId, type FoldableLog } from '../lib/log-folding'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
@@ -235,9 +235,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     manualFiltering: true,
     totalCount: data?.total || 0,
     ensurePageInRange,
-    // Fold parents and their hidden rows are keyed by the log id, so a fold
-    // opened on one page never applies to an unrelated row on the next.
-    getRowId: (row) => String(row.id),
+    // Fold parents and their hidden rows are keyed by record identity, not by
+    // the display position in `id`, so a fold opened on one page never applies
+    // to an unrelated row that later occupies the same position.
+    getRowId: (row) => foldRowId(row),
     getSubRows: (row) => row.children,
     withExpandedRowModel: true,
   })

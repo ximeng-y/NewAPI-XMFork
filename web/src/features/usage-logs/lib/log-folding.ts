@@ -129,6 +129,18 @@ export function foldErrorLogs(logs: UsageLog[]): FoldableLog[] {
 }
 
 /**
+ * Row identity for the folded table. The `id` field is a display position
+ * renumbered on every response, so keying a row by it alone hands the
+ * expanded state of one fold to whatever request later occupies the same
+ * position after a refresh or filter change. Adding the request id and submit
+ * time keeps the identity of the actual record while still keeping the
+ * siblings of one retry chain apart.
+ */
+export function foldRowId(log: FoldableLog): string {
+  return `${log.id}:${log.request_id}:${log.created_at}`
+}
+
+/**
  * Identity of a repeating failure. The error code is missing on rows written
  * before it was recorded, so the masked message text (the stored content)
  * stands in for it there.
