@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "L'échantillon du corps de la requête est indisponible",
     "Request body sample is corrupted": "L'échantillon du corps de la requête est corrompu",
     "Request body sample metadata does not match": "Les métadonnées de l'échantillon du corps de la requête ne correspondent pas",
-    "Low cache archive history count must be an integer between 0 and 20": "Le nombre d'historiques de l'archive du cache faible doit être un entier entre 0 et 20"
+    "Low cache archive history count must be an integer between 0 and 20": "Le nombre d'historiques de l'archive du cache faible doit être un entier entre 0 et 20",
+    "{{count}} message(s) were appended at the end": "{{count}} message(s) ont été ajoutés à la fin",
+    "Cache breakpoint positions or settings changed": "La position ou les paramètres des points de rupture de cache ont changé",
+    "Request content changed in a way not classified above": "Le contenu de la requête a changé d'une façon non classée ci-dessus"
   }
 }

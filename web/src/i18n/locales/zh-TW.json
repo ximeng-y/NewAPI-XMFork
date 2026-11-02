@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "請求正文留樣不可用",
     "Request body sample is corrupted": "請求正文留樣已損壞",
     "Request body sample metadata does not match": "請求正文留樣元數據不匹配",
-    "Low cache archive history count must be an integer between 0 and 20": "低緩存留樣歷史數量必須是 0 到 20 之間的整數"
+    "Low cache archive history count must be an integer between 0 and 20": "低緩存留樣歷史數量必須是 0 到 20 之間的整數",
+    "{{count}} message(s) were appended at the end": "末尾新增了 {{count}} 則訊息",
+    "Cache breakpoint positions or settings changed": "緩存斷點的位置或設置發生了變化",
+    "Request content changed in a way not classified above": "請求內容發生了上述分類之外的變化"
   }
 }

@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "Mẫu phần thân yêu cầu không khả dụng",
     "Request body sample is corrupted": "Mẫu phần thân yêu cầu bị hỏng",
     "Request body sample metadata does not match": "Siêu dữ liệu mẫu phần thân yêu cầu không khớp",
-    "Low cache archive history count must be an integer between 0 and 20": "Số lịch sử của kho bộ nhớ đệm thấp phải là số nguyên từ 0 đến 20"
+    "Low cache archive history count must be an integer between 0 and 20": "Số lịch sử của kho bộ nhớ đệm thấp phải là số nguyên từ 0 đến 20",
+    "{{count}} message(s) were appended at the end": "{{count}} tin nhắn được thêm vào cuối",
+    "Cache breakpoint positions or settings changed": "Vị trí hoặc cài đặt điểm ngắt bộ nhớ đệm đã thay đổi",
+    "Request content changed in a way not classified above": "Nội dung yêu cầu đã thay đổi theo cách không thuộc các phân loại ở trên"
   }
 }

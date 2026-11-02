@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "请求正文留样不可用",
     "Request body sample is corrupted": "请求正文留样已损坏",
     "Request body sample metadata does not match": "请求正文留样元数据不匹配",
-    "Low cache archive history count must be an integer between 0 and 20": "低缓存留样历史数量必须是 0 到 20 之间的整数"
+    "Low cache archive history count must be an integer between 0 and 20": "低缓存留样历史数量必须是 0 到 20 之间的整数",
+    "{{count}} message(s) were appended at the end": "末尾新增了 {{count}} 条消息",
+    "Cache breakpoint positions or settings changed": "缓存断点的位置或设置发生了变化",
+    "Request content changed in a way not classified above": "请求内容发生了上述分类之外的变化"
   }
 }

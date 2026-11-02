@@ -25,6 +25,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   stableStringify,
   type NormalizedRequestPreview,
+  type PreviewBlock,
   type PreviewMessage,
   type PreviewTool,
 } from './low-cache-preview'
@@ -168,13 +169,23 @@ function compareTools(
   return changes
 }
 
-function textOfMessage(message: PreviewMessage): string {
-  return `${message.role}\u0000${message.text}`
+function blocksEqual(
+  before: PreviewBlock | undefined,
+  after: PreviewBlock | undefined
+): boolean {
+  if (!before || !after) return false
+  return (
+    before.kind === after.kind &&
+    before.text === after.text &&
+    stableStringify(before.raw) === stableStringify(after.raw)
+  )
 }
 
 /**
- * 首个可见消息变化及其块级位置。末尾新增消息单独处理，在这里只比较
- * 两侧都存在的位置，避免把尾部追加误报成前缀变化。
+ * 首个可见消息变化及其块级位置。比较消息的完整结构化内容（含块原文），
+ * 图片地址、块内缓存设置等不出现在拼接文本里的变化不会被判为无变化。
+ * 末尾新增消息单独处理，在这里只比较两侧都存在的位置，避免把尾部追加
+ * 误报成前缀变化。
  */
 function firstMessageChange(
   base: PreviewMessage[],
@@ -191,32 +202,29 @@ function firstMessageChange(
   for (let i = 0; i < limit; i += 1) {
     const b = base[i]
     const t = target[i]
-    if (textOfMessage(b) === textOfMessage(t)) continue
+    if (stableStringify(b.raw) === stableStringify(t.raw)) continue
     const blockCount = Math.max(b.blocks.length, t.blocks.length)
     for (let j = 0; j < blockCount; j += 1) {
       const bb = b.blocks[j]
       const tt = t.blocks[j]
-      if (bb && tt) {
-        if (bb.kind === tt.kind && bb.text === tt.text) continue
-        return {
-          index: i,
-          base: b,
-          target: t,
-          blockIndex: j,
-          before: bb.text,
-          after: tt.text,
-        }
-      }
+      if (blocksEqual(bb, tt)) continue
+      const textDiffers = (bb?.text ?? '') !== (tt?.text ?? '')
       return {
         index: i,
         base: b,
         target: t,
         blockIndex: j,
-        before: bb?.text,
-        after: tt?.text,
+        before: textDiffers ? bb?.text : stableStringify(bb?.raw),
+        after: textDiffers ? tt?.text : stableStringify(tt?.raw),
       }
     }
-    return { index: i, base: b, target: t }
+    return {
+      index: i,
+      base: b,
+      target: t,
+      before: stableStringify(b.raw),
+      after: stableStringify(t.raw),
+    }
   }
   return null
 }
@@ -338,6 +346,7 @@ export function diffNormalizedRequests(
   }
 
   // 指令
+  let instructionsChanged = false
   const instructionLimit = Math.min(
     base.instructions.length,
     target.instructions.length
@@ -353,6 +362,7 @@ export function diffNormalizedRequests(
       after: target.instructions[i],
     })
     visibleChange = true
+    instructionsChanged = true
     break
   }
   if (target.instructions.length > instructionLimit) {
@@ -363,6 +373,7 @@ export function diffNormalizedRequests(
       location: `instructions[${instructionLimit}]`,
     })
     visibleChange = true
+    instructionsChanged = true
   } else if (base.instructions.length > instructionLimit) {
     summaries.push({
       key: 'The request removes {{count}} instruction segment(s)',
@@ -371,18 +382,31 @@ export function diffNormalizedRequests(
       location: `instructions[${instructionLimit}]`,
     })
     visibleChange = true
+    instructionsChanged = true
   }
 
   // Tools
-  pushToolSummaries(summaries, compareTools(base.tools, target.tools))
-  if (summaries.some((summary) => summary.tone === 'change')) {
+  const toolChanges = compareTools(base.tools, target.tools)
+  pushToolSummaries(summaries, toolChanges)
+  const toolsChanged =
+    toolChanges.added.length > 0 ||
+    toolChanges.removed.length > 0 ||
+    toolChanges.renamed.length > 0 ||
+    toolChanges.descriptionChanged.length > 0 ||
+    toolChanges.schemaChanged.length > 0 ||
+    toolChanges.configChanged.length > 0 ||
+    toolChanges.reordered.length > 0
+  if (toolsChanged) {
     visibleChange = true
   }
 
   // 消息
   const change = firstMessageChange(base.messages, target.messages)
   const tailAppendedOnly =
-    !change && target.messages.length > base.messages.length
+    !change &&
+    !instructionsChanged &&
+    !toolsChanged &&
+    target.messages.length > base.messages.length
   if (change) {
     const isBlockLevel = typeof change.blockIndex === 'number'
     summaries.push({
@@ -431,6 +455,16 @@ export function diffNormalizedRequests(
       tone: 'cause',
     })
     visibleChange = true
+  } else if (target.messages.length > base.messages.length) {
+    // 指令或工具也有变化时，新增尾部消息只作为事实报告，不把低命中
+    // 归因给尾部占比
+    summaries.push({
+      key: '{{count}} message(s) were appended at the end',
+      params: { count: target.messages.length - base.messages.length },
+      tone: 'neutral',
+      location: `messages[${base.messages.length}]`,
+    })
+    visibleChange = true
   } else if (base.messages.length > target.messages.length) {
     summaries.push({
       key: 'All earlier visible content is preserved; {{count}} message(s) at the end are no longer present',
@@ -448,6 +482,20 @@ export function diffNormalizedRequests(
       params: { before: base.cacheBreakpoints, after: target.cacheBreakpoints },
       tone: 'cause',
       location: 'cache_control',
+    })
+    visibleChange = true
+  } else if (
+    base.cacheBreakpointDetails.some(
+      (detail, index) => detail !== target.cacheBreakpointDetails[index]
+    )
+  ) {
+    // 数量不变但位置或配置（如 TTL）变化，同样会改变缓存前缀
+    summaries.push({
+      key: 'Cache breakpoint positions or settings changed',
+      tone: 'cause',
+      location: 'cache_control',
+      before: base.cacheBreakpointDetails.join('\n'),
+      after: target.cacheBreakpointDetails.join('\n'),
     })
     visibleChange = true
   }
@@ -469,6 +517,17 @@ export function diffNormalizedRequests(
     'neutral'
   )
   if (otherChanged) visibleChange = true
+
+  // 逐项比较覆盖不到的结构化差异必须作为变化报告，不能宣称只有序列化不同
+  const structuralEqual =
+    stableStringify(base.raw) === stableStringify(target.raw)
+  if (!visibleChange && !structuralEqual) {
+    summaries.push({
+      key: 'Request content changed in a way not classified above',
+      tone: 'change',
+    })
+    visibleChange = true
+  }
 
   const serializationOnly = !visibleChange && baseRaw !== targetRaw
   if (serializationOnly) {

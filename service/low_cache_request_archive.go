@@ -425,7 +425,8 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 
 	// 写入时使用当前容量上限，而不是排队时的旧上限
 	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
-	remaining := limit - lowCacheArchiveUsedBytes.Load() - int64(len(metaBytes))
+	metaReserve := int64(len(metaBytes))
+	remaining := limit - lowCacheArchiveUsedBytes.Load() - metaReserve
 	if remaining <= 0 {
 		_ = bodyFile.Close()
 		failLowCacheArchiveWrite(job, "")
@@ -488,7 +489,9 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
 		return
 	}
-	if int64(len(metaBytes)) > remaining {
+	// 428 行的 remaining 已预留下初始 meta 的空间；最终 meta 只需在
+	// 预留与剩余之和内放下，避免把元数据空间重复扣除一遍
+	if int64(len(metaBytes)) > remaining+metaReserve {
 		failLowCacheArchiveWrite(job, "")
 		return
 	}

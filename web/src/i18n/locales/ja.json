@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "リクエストボディの保存を利用できません",
     "Request body sample is corrupted": "リクエストボディの保存が破損しています",
     "Request body sample metadata does not match": "リクエストボディの保存メタデータが一致しません",
-    "Low cache archive history count must be an integer between 0 and 20": "低キャッシュ保存の履歴数は 0 から 20 の整数である必要があります"
+    "Low cache archive history count must be an integer between 0 and 20": "低キャッシュ保存の履歴数は 0 から 20 の整数である必要があります",
+    "{{count}} message(s) were appended at the end": "末尾に {{count}} 件のメッセージが追加されました",
+    "Cache breakpoint positions or settings changed": "キャッシュブレークポイントの位置または設定が変更されました",
+    "Request content changed in a way not classified above": "リクエストの内容が、上記の分類に当てはまらない形で変化しています"
   }
 }

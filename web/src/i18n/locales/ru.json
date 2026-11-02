@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "Сохранённое тело запроса недоступно",
     "Request body sample is corrupted": "Сохранённое тело запроса повреждено",
     "Request body sample metadata does not match": "Метаданные сохранённого тела запроса не совпадают",
-    "Low cache archive history count must be an integer between 0 and 20": "Количество ранних запросов для архива слабого кэша должно быть целым числом от 0 до 20"
+    "Low cache archive history count must be an integer between 0 and 20": "Количество ранних запросов для архива слабого кэша должно быть целым числом от 0 до 20",
+    "{{count}} message(s) were appended at the end": "В конец добавлено сообщений: {{count}}",
+    "Cache breakpoint positions or settings changed": "Изменились позиции или параметры точек останова кэша",
+    "Request content changed in a way not classified above": "Содержимое запроса изменилось способом, не отнесённым к категориям выше"
   }
 }

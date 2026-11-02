@@ -87,11 +87,12 @@ export function LowCacheRequestBodyDialog(
   const [tab, setTab] = useState<DialogTab>('preview')
   const [historyOpen, setHistoryOpen] = useState(true)
 
-  const { entries, load, ensureLoad } = useLowCacheBodies(
+  // 包级元数据来自 hook 的独立维护，不随某个来源的正文缓存回退到 pending
+  const { entries, meta, load, ensureLoad } = useLowCacheBodies(
     props.requestId,
     props.open
   )
-  const data = entries[lowCacheBodyKey('current', source)]?.data ?? null
+  const data = meta
   const items = useMemo(() => lowCacheItemsOf(data?.items), [data])
   const current = items.find((item) => item.item_id === 'current')
   const history = items.filter(

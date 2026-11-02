@@ -100,8 +100,6 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	if err != nil {
 		return nil, fmt.Errorf("create AWS Mantle request: %w", err)
 	}
-	// Mantle 不经 DoApiRequest，需在此登记同一发送边界采集
-	service.RegisterLowCacheSend(c, info, req.URL.Path, req.GetBody, req.ContentLength)
 	channel.SetupApiRequestHeader(info, c, &req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -145,5 +143,8 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			return nil, fmt.Errorf("sign AWS Mantle request: %w", err)
 		}
 	}
+	// Mantle 不经 DoApiRequest；与公共路径一致，所有前置步骤成功后、
+	// 实际发送前才登记发送边界采集，未发出的请求不占用近期缓冲
+	service.RegisterLowCacheSend(c, info, req.URL.Path, req.GetBody, req.ContentLength)
 	return req, nil
 }

@@ -760,7 +760,7 @@ func RegisterLowCacheSend(c *gin.Context, info *relaycommon.RelayInfo, finalURL 
 
 	lowCacheRecentMu.Lock()
 	if requestedN > 0 && identityKnown {
-		candidates = lowCacheRecentSelectCandidatesLocked(item.groupKey, info.RequestId, requestedN)
+		candidates = lowCacheRecentSelectCandidatesLocked(item.groupKey, info.RequestId, requestedN, sentAt.Unix(), &dirs)
 		for _, candidate := range candidates {
 			candidate.pins++
 		}
@@ -881,8 +881,9 @@ func lowCacheRecentOpenUpstreamSource(getBody func() (io.ReadCloser, error)) (io
 }
 
 // lowCacheRecentSelectCandidatesLocked 选择同组中发送序号更小的最近 N 个
-// 不同业务请求；顺序为从近到远。
-func lowCacheRecentSelectCandidatesLocked(groupKey, requestID string, n int) []*lowCacheRecentItem {
+// 不同业务请求；顺序为从近到远。已经到期的项不再入选，并顺手解除登记，
+// 不依靠小时级清理来定义可采集的历史范围。
+func lowCacheRecentSelectCandidatesLocked(groupKey, requestID string, n int, now int64, dirs *[]string) []*lowCacheRecentItem {
 	if n <= 0 {
 		return nil
 	}
@@ -891,6 +892,12 @@ func lowCacheRecentSelectCandidatesLocked(groupKey, requestID string, n int) []*
 	for i := len(group) - 1; i >= 0 && len(candidates) < n; i-- {
 		item := group[i]
 		if item == nil || item.requestID == requestID {
+			continue
+		}
+		if item.expiresAt > 0 && now >= item.expiresAt {
+			item.listed = false
+			lowCacheRecentListed--
+			*dirs = append(*dirs, lowCacheRecentMaybeDeleteLocked(item)...)
 			continue
 		}
 		candidates = append(candidates, item)
@@ -915,15 +922,25 @@ func lowCacheRecentInsertLocked(item *lowCacheRecentItem, n int, now int64, dirs
 		}
 		kept = append(kept, existing)
 	}
-	item.listed = true
-	lowCacheRecentListed++
-	kept = append(kept, item)
+	// 先写回最新成员，让全局淘汰与组内收缩都基于同一份状态工作
+	if len(kept) == 0 {
+		delete(lowCacheRecentGroups, groupKey)
+	} else {
+		lowCacheRecentGroups[groupKey] = kept
+	}
 
 	for lowCacheRecentListed > lowCacheRecentMaxListed {
 		if !lowCacheRecentEvictOldestLocked(now, dirs) {
 			break
 		}
 	}
+
+	// 全局淘汰可能已移除本组成员，按最新成员重建 kept，避免重复扣减
+	kept = append(kept[:0], lowCacheRecentGroups[groupKey]...)
+	item.listed = true
+	lowCacheRecentListed++
+	kept = append(kept, item)
+
 	for len(kept) > n {
 		found := -1
 		for i, existing := range kept {

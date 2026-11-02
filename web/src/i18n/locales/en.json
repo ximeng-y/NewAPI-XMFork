@@ -7529,6 +7529,9 @@
     "Request body sample is unavailable": "Request body sample is unavailable",
     "Request body sample is corrupted": "Request body sample is corrupted",
     "Request body sample metadata does not match": "Request body sample metadata does not match",
-    "Low cache archive history count must be an integer between 0 and 20": "Low cache archive history count must be an integer between 0 and 20"
+    "Low cache archive history count must be an integer between 0 and 20": "Low cache archive history count must be an integer between 0 and 20",
+    "{{count}} message(s) were appended at the end": "{{count}} message(s) were appended at the end",
+    "Cache breakpoint positions or settings changed": "Cache breakpoint positions or settings changed",
+    "Request content changed in a way not classified above": "Request content changed in a way not classified above"
   }
 }

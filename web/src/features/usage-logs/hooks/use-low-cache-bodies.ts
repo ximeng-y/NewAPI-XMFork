@@ -39,10 +39,14 @@ export function lowCacheBodyKey(
 /**
  * 按需读取诊断包内某一项、某一来源的正文。正文只在用户实际查看或比较时
  * 读取，关闭弹窗或切换请求时整表清空并中止在途请求，迟到响应不会恢复正文。
+ * 包级元数据（items、状态等）独立于正文缓存维护：任何一次成功响应都会
+ * 刷新它，避免某个来源缓存着 pending 快照时把整个包误当成还在写入。
  */
 export function useLowCacheBodies(requestId: string, open: boolean) {
   const [entries, setEntries] = useState<Record<string, LowCacheBodyEntry>>({})
+  const [meta, setMeta] = useState<LowCacheRequestBodyData | null>(null)
   const entriesRef = useRef<Record<string, LowCacheBodyEntry>>({})
+  const metaRef = useRef<LowCacheRequestBodyData | null>(null)
   const controllers = useRef(new Map<string, AbortController>())
   const openRef = useRef(open)
   openRef.current = open
@@ -83,6 +87,17 @@ export function useLowCacheBodies(requestId: string, open: boolean) {
           entriesRef.current = { ...entriesRef.current, [key]: ready }
           setEntries(entriesRef.current)
           controllers.current.delete(key)
+          // 包级元数据以最近一次成功响应为准；pending 只是写入中的快照，
+          // 不能用旧 pending 回退已经明确的包状态
+          const previous = metaRef.current
+          if (
+            !previous ||
+            payload.state !== 'pending' ||
+            previous.state === 'pending'
+          ) {
+            metaRef.current = payload
+            setMeta(payload)
+          }
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return
@@ -109,11 +124,29 @@ export function useLowCacheBodies(requestId: string, open: boolean) {
   )
 
   useEffect(() => {
+    // 包进入终态后，仍缓存着 pending 快照的来源不再是有效结果，自动重读
+    if (!open || !meta || meta.state === 'pending') return
+    for (const [key, entry] of Object.entries(entriesRef.current)) {
+      if (entry.state !== 'ready' || entry.data?.body_state !== 'pending') {
+        continue
+      }
+      const separator = key.indexOf('\u0000')
+      if (separator < 0) continue
+      load(
+        key.slice(0, separator),
+        key.slice(separator + 1) as LowCacheBodySource
+      )
+    }
+  }, [load, meta, open])
+
+  useEffect(() => {
     // 关闭时清空全部正文并中止在途请求；不写入任何浏览器持久化存储
     if (open) return
     abortAll()
     entriesRef.current = {}
+    metaRef.current = null
     setEntries({})
+    setMeta(null)
   }, [abortAll, open])
 
   useEffect(() => {
@@ -121,9 +154,11 @@ export function useLowCacheBodies(requestId: string, open: boolean) {
     return () => {
       abortAll()
       entriesRef.current = {}
+      metaRef.current = null
       setEntries({})
+      setMeta(null)
     }
   }, [abortAll, requestId])
 
-  return { entries, load, ensureLoad }
+  return { entries, meta, load, ensureLoad }
 }

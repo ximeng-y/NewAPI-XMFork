@@ -41,6 +41,8 @@ export interface PreviewMessage {
   /** 各块文本按原顺序拼接，保留空白与换行 */
   text: string
   blocks: PreviewBlock[]
+  /** 原始消息对象，用于块级文本覆盖不到的结构化比较 */
+  raw: unknown
 }
 
 export interface PreviewTool {
@@ -60,6 +62,8 @@ export interface NormalizedRequestPreview {
   cacheSettings: Record<string, unknown>
   /** 消息与工具内部的 cache_control 断点总数 */
   cacheBreakpoints: number
+  /** 每个断点的位置与配置描述，用于比较断点位置与 TTL 等设置 */
+  cacheBreakpointDetails: string[]
   /** 其余顶层请求参数，如 tool_choice、response_format、reasoning */
   otherSettings: Record<string, unknown>
   raw: unknown
@@ -89,12 +93,16 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-/** 与对象键顺序无关的序列化，用于判断内容是否真的变化。 */
+/**
+ * 与对象键顺序无关的确定性序列化。字符串走 JSON 转义并带类型标记，
+ * 避免 ["red,green"] 与 ["red","green"]、1 与 "1" 这类真实差异被吞掉。
+ */
 export function stableStringify(value: unknown): string {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'string') return value
+  if (value === undefined) return 'undefined'
+  if (value === null) return 'null'
+  if (typeof value === 'string') return JSON.stringify(value)
   if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value)
+    return JSON.stringify(value)
   }
   if (Array.isArray(value)) {
     return `[${value.map((item) => stableStringify(item)).join(',')}]`
@@ -108,22 +116,32 @@ export function stableStringify(value: unknown): string {
   return String(value)
 }
 
-function countCacheBreakpoints(root: unknown): number {
-  let count = 0
-  const stack: unknown[] = [root]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (Array.isArray(current)) {
-      for (const item of current) stack.push(item)
-      continue
+/**
+ * 收集全部 cache_control 断点的位置与配置描述。位置取自遍历路径，
+ * 因此把断点在块间移动、修改 TTL 都会改变结果，而不只是总数变化。
+ */
+function collectCacheBreakpoints(root: unknown): {
+  count: number
+  details: string[]
+} {
+  const details: string[] = []
+  const walk = (value: unknown, path: string) => {
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => walk(item, `${path}[${index}]`))
+      return
     }
-    if (!isObject(current)) continue
-    for (const [key, value] of Object.entries(current)) {
-      if (key === 'cache_control') count += 1
-      if (typeof value === 'object' && value !== null) stack.push(value)
+    if (!isObject(value)) return
+    for (const [key, child] of Object.entries(value)) {
+      const childPath = path ? `${path}.${key}` : key
+      if (key === 'cache_control') {
+        details.push(`${childPath}=${stableStringify(child)}`)
+        continue
+      }
+      if (typeof child === 'object' && child !== null) walk(child, childPath)
     }
   }
-  return count
+  walk(root, '')
+  return { count: details.length, details }
 }
 
 function splitCacheSettings(obj: JsonObject): {
@@ -184,10 +202,12 @@ function unknownPreview(
         role: 'request',
         text: body,
         blocks: [{ kind: 'unknown', text: body, raw: parsed }],
+        raw: parsed ?? body,
       },
     ],
     cacheSettings: {},
     cacheBreakpoints: 0,
+    cacheBreakpointDetails: [],
     otherSettings: {},
     raw: parsed ?? body,
   }
@@ -373,9 +393,11 @@ function openaiChatPreview(obj: JsonObject): NormalizedRequestPreview {
       role,
       text: content.text,
       blocks: content.blocks,
+      raw: message,
     })
   }
   const settings = commonFields(obj, ['messages', 'tools', 'model', 'stream'])
+  const breakpoints = collectCacheBreakpoints(obj)
   return {
     protocol: 'openai_chat',
     instructions,
@@ -389,7 +411,8 @@ function openaiChatPreview(obj: JsonObject): NormalizedRequestPreview {
     ),
     messages,
     cacheSettings: settings.cacheSettings,
-    cacheBreakpoints: countCacheBreakpoints(obj),
+    cacheBreakpoints: breakpoints.count,
+    cacheBreakpointDetails: breakpoints.details,
     otherSettings: settings.otherSettings,
     raw: obj,
   }
@@ -408,6 +431,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
       role: 'user',
       text: obj.input,
       blocks: [{ kind: 'text', text: obj.input }],
+      raw: obj.input,
     })
   } else if (Array.isArray(obj.input)) {
     for (const item of obj.input) {
@@ -420,6 +444,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
           role: asString(item.role) || 'user',
           text: content.text,
           blocks: content.blocks,
+          raw: item,
         })
       } else if (type === 'function_call' || type === 'custom_tool_call') {
         const text = `${asString(item.name)} ${stableStringify(item.arguments ?? item.input)}`
@@ -428,6 +453,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
           role: 'tool_call',
           text,
           blocks: [{ kind: 'tool_call', text, raw: item }],
+          raw: item,
         })
       } else if (
         type === 'function_call_output' ||
@@ -439,6 +465,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
           role: 'tool_result',
           text,
           blocks: [{ kind: 'tool_result', text, raw: item }],
+          raw: item,
         })
       } else {
         const text = stableStringify(item)
@@ -447,6 +474,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
           role: type,
           text,
           blocks: [{ kind: 'unknown', text, raw: item }],
+          raw: item,
         })
       }
     }
@@ -457,6 +485,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
       role: 'user',
       text,
       blocks: [{ kind: 'unknown', text, raw: obj.input }],
+      raw: obj.input,
     })
   }
   const settings = commonFields(obj, [
@@ -466,6 +495,7 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
     'model',
     'stream',
   ])
+  const breakpoints = collectCacheBreakpoints(obj)
   return {
     protocol: 'openai_responses',
     instructions,
@@ -479,7 +509,8 @@ function responsesPreview(obj: JsonObject): NormalizedRequestPreview {
     ),
     messages,
     cacheSettings: settings.cacheSettings,
-    cacheBreakpoints: countCacheBreakpoints(obj),
+    cacheBreakpoints: breakpoints.count,
+    cacheBreakpointDetails: breakpoints.details,
     otherSettings: settings.otherSettings,
     raw: obj,
   }
@@ -504,6 +535,7 @@ function claudePreview(obj: JsonObject): NormalizedRequestPreview {
       role: asString(message.role) || 'user',
       text: content.text,
       blocks: content.blocks,
+      raw: message,
     })
   }
   const settings = commonFields(obj, [
@@ -513,6 +545,7 @@ function claudePreview(obj: JsonObject): NormalizedRequestPreview {
     'model',
     'stream',
   ])
+  const breakpoints = collectCacheBreakpoints(obj)
   return {
     protocol: 'claude',
     instructions,
@@ -523,7 +556,8 @@ function claudePreview(obj: JsonObject): NormalizedRequestPreview {
     ),
     messages,
     cacheSettings: settings.cacheSettings,
-    cacheBreakpoints: countCacheBreakpoints(obj),
+    cacheBreakpoints: breakpoints.count,
+    cacheBreakpointDetails: breakpoints.details,
     otherSettings: settings.otherSettings,
     raw: obj,
   }
@@ -578,6 +612,7 @@ function geminiPreview(obj: JsonObject): NormalizedRequestPreview {
       role: asString(content.role) || 'user',
       text: texts.join('\n'),
       blocks,
+      raw: content,
     })
   }
   const settings = commonFields(obj, [
@@ -586,13 +621,15 @@ function geminiPreview(obj: JsonObject): NormalizedRequestPreview {
     'system_instruction',
     'tools',
   ])
+  const breakpoints = collectCacheBreakpoints(obj)
   return {
     protocol: 'gemini',
     instructions,
     tools: geminiTools(obj.tools),
     messages,
     cacheSettings: settings.cacheSettings,
-    cacheBreakpoints: countCacheBreakpoints(obj),
+    cacheBreakpoints: breakpoints.count,
+    cacheBreakpointDetails: breakpoints.details,
     otherSettings: settings.otherSettings,
     raw: obj,
   }
