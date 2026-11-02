@@ -881,14 +881,16 @@ func lowCacheRecentOpenUpstreamSource(getBody func() (io.ReadCloser, error)) (io
 }
 
 // lowCacheRecentSelectCandidatesLocked 选择同组中发送序号更小的最近 N 个
-// 不同业务请求；顺序为从近到远。已经到期的项不再入选，并顺手解除登记，
-// 不依靠小时级清理来定义可采集的历史范围。
+// 不同业务请求；顺序为从近到远。已经到期的项不再入选，并顺手解除登记、
+// 移出分组，不依靠小时级清理来定义可采集的历史范围；留在组内会让后续的
+// 组内收缩与全局淘汰对其重复扣减登记数。
 func lowCacheRecentSelectCandidatesLocked(groupKey, requestID string, n int, now int64, dirs *[]string) []*lowCacheRecentItem {
 	if n <= 0 {
 		return nil
 	}
 	group := lowCacheRecentGroups[groupKey]
 	candidates := make([]*lowCacheRecentItem, 0, n)
+	removed := false
 	for i := len(group) - 1; i >= 0 && len(candidates) < n; i-- {
 		item := group[i]
 		if item == nil || item.requestID == requestID {
@@ -897,10 +899,19 @@ func lowCacheRecentSelectCandidatesLocked(groupKey, requestID string, n int, now
 		if item.expiresAt > 0 && now >= item.expiresAt {
 			item.listed = false
 			lowCacheRecentListed--
+			group = append(group[:i], group[i+1:]...)
+			removed = true
 			*dirs = append(*dirs, lowCacheRecentMaybeDeleteLocked(item)...)
 			continue
 		}
 		candidates = append(candidates, item)
+	}
+	if removed {
+		if len(group) == 0 {
+			delete(lowCacheRecentGroups, groupKey)
+		} else {
+			lowCacheRecentGroups[groupKey] = group
+		}
 	}
 	return candidates
 }

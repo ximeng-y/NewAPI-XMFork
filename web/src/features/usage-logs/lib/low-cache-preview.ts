@@ -119,6 +119,8 @@ export function stableStringify(value: unknown): string {
 /**
  * 收集全部 cache_control 断点的位置与配置描述。位置取自遍历路径，
  * 因此把断点在块间移动、修改 TTL 都会改变结果，而不只是总数变化。
+ * 对象键按字典序遍历，遍历结果与 JSON 键顺序无关，仅调整键顺序不会被
+ * 误判为断点变化。
  */
 function collectCacheBreakpoints(root: unknown): {
   count: number
@@ -131,7 +133,8 @@ function collectCacheBreakpoints(root: unknown): {
       return
     }
     if (!isObject(value)) return
-    for (const [key, child] of Object.entries(value)) {
+    for (const key of Object.keys(value).sort()) {
+      const child = value[key]
       const childPath = path ? `${path}.${key}` : key
       if (key === 'cache_control') {
         details.push(`${childPath}=${stableStringify(child)}`)

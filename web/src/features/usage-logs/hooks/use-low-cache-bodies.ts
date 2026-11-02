@@ -41,6 +41,7 @@ export function lowCacheBodyKey(
  * 读取，关闭弹窗或切换请求时整表清空并中止在途请求，迟到响应不会恢复正文。
  * 包级元数据（items、状态等）独立于正文缓存维护：任何一次成功响应都会
  * 刷新它，避免某个来源缓存着 pending 快照时把整个包误当成还在写入。
+ * 包进入终态后仍显示待写入的来源（过期快照或写盘未完成）会延迟重读。
  */
 export function useLowCacheBodies(requestId: string, open: boolean) {
   const [entries, setEntries] = useState<Record<string, LowCacheBodyEntry>>({})
@@ -124,20 +125,27 @@ export function useLowCacheBodies(requestId: string, open: boolean) {
   )
 
   useEffect(() => {
-    // 包进入终态后，仍缓存着 pending 快照的来源不再是有效结果，自动重读
+    // 包进入终态后仍显示待写入的来源，要么是终态前处理、迟到送达的过期
+    // 快照，要么正文确实仍在写盘；延迟重读以拿到最新状态，同时避免按
+    // 网络往返速度空转轮询
     if (!open || !meta || meta.state === 'pending') return
-    for (const [key, entry] of Object.entries(entriesRef.current)) {
-      if (entry.state !== 'ready' || entry.data?.body_state !== 'pending') {
-        continue
+    const staleKeys = Object.keys(entriesRef.current).filter((key) => {
+      const entry = entriesRef.current[key]
+      return entry.state === 'ready' && entry.data?.body_state === 'pending'
+    })
+    if (staleKeys.length === 0) return
+    const timer = setTimeout(() => {
+      for (const key of staleKeys) {
+        const separator = key.indexOf('\u0000')
+        if (separator < 0) continue
+        load(
+          key.slice(0, separator),
+          key.slice(separator + 1) as LowCacheBodySource
+        )
       }
-      const separator = key.indexOf('\u0000')
-      if (separator < 0) continue
-      load(
-        key.slice(0, separator),
-        key.slice(separator + 1) as LowCacheBodySource
-      )
-    }
-  }, [load, meta, open])
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [entries, load, meta, open])
 
   useEffect(() => {
     // 关闭时清空全部正文并中止在途请求；不写入任何浏览器持久化存储
