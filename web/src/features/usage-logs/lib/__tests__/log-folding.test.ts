@@ -90,7 +90,7 @@ describe('foldErrorLogs', () => {
   })
 
   test('breaks a repeat group on a different channel, model, code or error type', () => {
-    const cases = [
+    const cases: Array<[string, string, Partial<UsageLog>]> = [
       ['channel', errorOther('same_code'), { channel: 21 }],
       ['model', errorOther('same_code'), { model_name: 'gpt-4o-mini' }],
       ['code', errorOther('other_code'), {}],

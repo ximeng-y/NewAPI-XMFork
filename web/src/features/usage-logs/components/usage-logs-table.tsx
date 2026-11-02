@@ -201,12 +201,14 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const items = data?.items
+  // The column factory serves all three log categories and returns
+  // `ColumnDef<any>[]`; this table narrows its rows to `FoldableLog`.
   const columns = useColumnsByCategory(
     logCategory,
     isAdmin,
     isRoot,
     showBillingSource
-  )
+  ) as ColumnDef<FoldableLog, unknown>[]
   const isLoadingData = isLoading || (isFetching && !data)
   // Repeated failures fold into one row for every common-log viewer: the
   // grouping keys (request id, channel id, model, error code) are all in the
@@ -246,7 +248,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     <DataTablePage
       table={table}
       compactPagination={isMobile && isCommon}
-      columns={columns as ColumnDef<Record<string, unknown>>[]}
+      columns={columns}
       isLoading={isLoadingData}
       isFetching={isFetching}
       emptyTitle={t('No Logs Found')}
@@ -273,15 +275,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         )
       }
       renderRow={(row) => {
-        const logType = (row.original as Record<string, unknown>).type as
-          | number
-          | undefined
-        let tintClass =
-          isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        const log = row.original
+        let tintClass = isCommon ? (logTypeRowTint[log.type] ?? '') : ''
         if (isCommon && isAdmin) {
-          const other = parseLogOther(
-            ((row.original as Record<string, unknown>).other as string) ?? ''
-          )
+          const other = parseLogOther(log.other)
           if (other?.admin_info?.quota_saturation) {
             tintClass = quotaSaturationRowTint
           }
