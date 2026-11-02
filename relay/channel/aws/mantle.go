@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/gin-gonic/gin"
@@ -93,6 +94,8 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	if err != nil {
 		return nil, fmt.Errorf("marshal AWS Mantle request: %w", err)
 	}
+	// 重建后的正文才是实际发送内容，诊断身份必须覆盖更早的 handler 值
+	info.SetLowCacheOutboundIdentityWithFormat(model, relaycommon.LowCacheFormatBedrockSDK)
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create AWS Mantle request: %w", err)
@@ -140,5 +143,8 @@ func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			return nil, fmt.Errorf("sign AWS Mantle request: %w", err)
 		}
 	}
+	// Mantle 不经 DoApiRequest；与公共路径一致，所有前置步骤成功后、
+	// 实际发送前才登记发送边界采集，未发出的请求不占用近期缓冲
+	service.RegisterLowCacheSend(c, info, req.URL.Path, req.GetBody, req.ContentLength)
 	return req, nil
 }

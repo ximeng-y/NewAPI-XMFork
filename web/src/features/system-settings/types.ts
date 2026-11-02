@@ -387,6 +387,7 @@ export type OperationsSettings = {
   'log_setting.low_cache_archive_min_input_tokens': number
   'log_setting.low_cache_archive_retention_days': number
   'log_setting.low_cache_archive_max_storage_mib': number
+  'log_setting.low_cache_archive_history_count': number
   'performance_setting.disk_cache_enabled': boolean
   'performance_setting.disk_cache_threshold_mb': number
   'performance_setting.disk_cache_max_size_mb': number

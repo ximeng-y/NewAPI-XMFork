@@ -341,11 +341,34 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	// 最终请求已构造完成，在发送前登记采集；只使用独立重放来源
+	registerLowCacheSend(c, info, req)
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
 	return resp, nil
+}
+
+// registerLowCacheSend 在发送边界登记本次尝试的正文快照。客户端来源来自入站
+// BodyStorage，上游来源只使用 req.GetBody；任何不可用都记录为明确状态。
+func registerLowCacheSend(c *gin.Context, info *common.RelayInfo, req *http.Request) {
+	if info == nil || !info.LowCacheTextRequestInScope() {
+		return
+	}
+	var getBody func() (io.ReadCloser, error)
+	upstreamBytes := int64(0)
+	if req != nil {
+		if req.GetBody != nil {
+			getBody = req.GetBody
+			upstreamBytes = req.ContentLength
+		}
+	}
+	finalURL := ""
+	if req != nil && req.URL != nil {
+		finalURL = req.URL.Path
+	}
+	service.RegisterLowCacheSend(c, info, finalURL, getBody, upstreamBytes)
 }
 
 func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {

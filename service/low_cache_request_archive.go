@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,14 +26,44 @@ import (
 // 留样内容为客户端原始 JSON 请求体。任何失败都不影响转发、响应和计费。
 
 const (
-	lowCacheArchiveDirName       = "low-cache"
-	lowCacheArchiveTempDirName   = ".tmp"
-	lowCacheArchiveBodyFileName  = "request.json.gz"
-	lowCacheArchiveMetaFileName  = "meta.json"
-	lowCacheArchiveVersion       = 1
-	lowCacheArchiveMaxQueuedJobs = 4
-	lowCacheArchiveCleanupPeriod = time.Hour
-	lowCacheArchiveShutdownGrace = 5 * time.Second
+	lowCacheArchiveDirName          = "low-cache"
+	lowCacheArchiveTempDirName      = ".tmp"
+	lowCacheArchiveBodyFileName     = "request.json.gz"
+	lowCacheArchiveUpstreamFileName = "upstream.json.gz"
+	lowCacheArchiveMetaFileName     = "meta.json"
+	lowCacheArchiveVersion          = 1
+	lowCacheArchiveMetaVersionV2    = 2
+	lowCacheArchiveMaxQueuedJobs    = 4
+	lowCacheArchiveCleanupPeriod    = time.Hour
+	lowCacheArchiveShutdownGrace    = 5 * time.Second
+	lowCacheArchiveCurrentItemID    = "current"
+	lowCacheArchiveHistoryDirFormat = "previous-%d"
+)
+
+// v2 诊断包中正文来源名称。
+const (
+	LowCacheArchiveSourceClient   = "client"
+	LowCacheArchiveSourceUpstream = "upstream"
+)
+
+// v2 诊断包中正文来源状态。
+const (
+	LowCacheArchiveSourceStateSaved        = "saved"
+	LowCacheArchiveSourceStatePending      = "pending"
+	LowCacheArchiveSourceStateNotCaptured  = "not_captured"
+	LowCacheArchiveSourceStateWriteFailed  = "write_failed"
+	LowCacheArchiveSourceStateCapacityFull = "capacity_full"
+	LowCacheArchiveSourceStateQueueFull    = "queue_full"
+	LowCacheArchiveSourceStateNotRecorded  = "not_recorded"
+)
+
+// v2 诊断包中历史状态。
+const (
+	LowCacheHistoryStateReady       = "ready"
+	LowCacheHistoryStatePartial     = "partial"
+	LowCacheHistoryStateDisabled    = "disabled"
+	LowCacheHistoryStateUnavailable = "unavailable"
+	LowCacheHistoryStateNotRecorded = "not_recorded"
 )
 
 // 缓存诊断分类。
@@ -98,7 +129,45 @@ type LowCacheLogInfo struct {
 	Archive               LowCacheArchiveInfo `json:"archive"`
 }
 
+// lowCacheArchiveSourceMeta 是一种正文来源在诊断包内的状态与长度。
+type lowCacheArchiveSourceMeta struct {
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	OriginalBytes int64  `json:"original_bytes,omitempty"`
+	GzipBytes     int64  `json:"gzip_bytes,omitempty"`
+}
+
+// lowCacheArchiveCacheMeta 是可靠的原生缓存指标；未知时不出现在包内。
+type lowCacheArchiveCacheMeta struct {
+	Source         string  `json:"source,omitempty"`
+	CacheRead      int64   `json:"cache_read_tokens"`
+	InputTotal     int64   `json:"input_tokens_total"`
+	HitRate        float64 `json:"hit_rate_percent"`
+	Classification string  `json:"classification,omitempty"`
+}
+
+// lowCacheArchiveRequestMeta 描述诊断包内的一个请求项（本次或历史）。
+// 只保存非密钥字段，不包含请求头、Key 或错误对象。
+type lowCacheArchiveRequestMeta struct {
+	RequestID   string                    `json:"request_id,omitempty"`
+	Attempt     int                       `json:"attempt"`
+	Sequence    uint64                    `json:"sequence,omitempty"`
+	SentAt      int64                     `json:"sent_at,omitempty"`
+	Status      string                    `json:"status,omitempty"`
+	ChannelID   int                       `json:"channel_id,omitempty"`
+	UserID      int                       `json:"user_id,omitempty"`
+	TokenID     int                       `json:"token_id,omitempty"`
+	ClientModel string                    `json:"client_model,omitempty"`
+	RouteModel  string                    `json:"route_model,omitempty"`
+	ActualModel string                    `json:"actual_model,omitempty"`
+	Format      string                    `json:"format,omitempty"`
+	Cache       *lowCacheArchiveCacheMeta `json:"cache,omitempty"`
+	Client      lowCacheArchiveSourceMeta `json:"client"`
+	Upstream    lowCacheArchiveSourceMeta `json:"upstream"`
+}
+
 // lowCacheArchiveMeta 是留样目录内的 meta.json，不含正文与鉴权请求头。
+// 版本 1 保持原有字段含义；版本 2 增加双来源与历史描述。
 type lowCacheArchiveMeta struct {
 	Version           int     `json:"version"`
 	RequestID         string  `json:"request_id"`
@@ -112,6 +181,14 @@ type lowCacheArchiveMeta struct {
 	CacheReadTokens   int64   `json:"cache_read_tokens"`
 	InputTokensTotal  int64   `json:"input_tokens_total"`
 	HitRatePercent    float64 `json:"hit_rate_percent"`
+
+	HistoryState     string                       `json:"history_state,omitempty"`
+	HistoryRequested *int                         `json:"history_requested"`
+	HistoryReason    string                       `json:"history_reason,omitempty"`
+	HistoryConfig    *int                         `json:"history_config_count,omitempty"`
+	IdentityKnown    *bool                        `json:"identity_known,omitempty"`
+	Current          *lowCacheArchiveRequestMeta  `json:"current,omitempty"`
+	History          []lowCacheArchiveRequestMeta `json:"history,omitempty"`
 }
 
 type lowCacheArchiveJob struct {
@@ -121,6 +198,11 @@ type lowCacheArchiveJob struct {
 	body          io.ReadCloser
 	expectedBytes int64
 	meta          lowCacheArchiveMeta
+	capture       *lowCacheRecentArchiveCapture
+	// extraBytes 统计本次包内历史与上游来源实际写入的 gzip 字节。
+	extraBytes int64
+	// recentTimedOut 表示有近期项未在等待预算内写完，未完成的来源不能留下 pending。
+	recentTimedOut bool
 }
 
 var (
@@ -172,6 +254,7 @@ func newLowCacheArchiveRef(now time.Time) (string, error) {
 }
 
 // StartLowCacheArchive 建立容量基线、清理半成品并启动单 writer 与过期清理。
+// 近期请求缓冲在同一生命周期内启动，不新增独立入口。
 func StartLowCacheArchive() {
 	lowCacheArchiveStartOnce.Do(func() {
 		lowCacheArchiveQueue = make(chan *lowCacheArchiveJob, lowCacheArchiveMaxQueuedJobs)
@@ -189,11 +272,13 @@ func StartLowCacheArchive() {
 			defer lowCacheArchiveWG.Done()
 			lowCacheArchiveCleanupLoop()
 		}()
+		startLowCacheRecent()
 	})
 }
 
 // ShutdownLowCacheArchive 停止接收新任务，按既有停机预算处理队列后退出。
 func ShutdownLowCacheArchive() {
+	shutdownLowCacheRecent()
 	lowCacheArchiveStopOnce.Do(func() {
 		if lowCacheArchiveStop == nil {
 			return
@@ -208,8 +293,10 @@ func ShutdownLowCacheArchive() {
 		case <-done:
 		case <-time.After(lowCacheArchiveShutdownGrace):
 			common.SysError(common.LogText("low cache archive shutdown timed out, dropping queued jobs"))
-			lowCacheArchiveDropQueued()
 		}
+		// 不论是否在预算内退出，队列里剩余的任务都要结算，否则正文句柄与
+		// 近期引用不会被释放。
+		lowCacheArchiveDropQueued()
 	})
 }
 
@@ -233,8 +320,16 @@ func lowCacheArchiveDropQueued() {
 }
 
 func closeLowCacheArchiveJob(job *lowCacheArchiveJob) {
-	if job != nil && job.body != nil {
+	if job == nil {
+		return
+	}
+	if job.body != nil {
 		_ = job.body.Close()
+		job.body = nil
+	}
+	if job.capture != nil {
+		releaseLowCacheRecentArchiveCapture(job.capture)
+		job.capture = nil
 	}
 }
 
@@ -294,6 +389,19 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 	defer closeLowCacheArchiveJob(job)
 
+	// 等待本次与候选的近期写盘有界完成；不发生在请求主线上
+	if job.capture != nil {
+		if !waitLowCacheRecentItem(job.capture.Current, 0) {
+			job.recentTimedOut = true
+		}
+		for _, candidate := range job.capture.Candidates {
+			if !waitLowCacheRecentItem(candidate, 0) {
+				job.recentTimedOut = true
+			}
+		}
+	}
+	job.refreshMetaFromCapture()
+
 	metaBytes, err := common.Marshal(job.meta)
 	if err != nil {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
@@ -317,7 +425,8 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 
 	// 写入时使用当前容量上限，而不是排队时的旧上限
 	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
-	remaining := limit - lowCacheArchiveUsedBytes.Load() - int64(len(metaBytes))
+	metaReserve := int64(len(metaBytes))
+	remaining := limit - lowCacheArchiveUsedBytes.Load() - metaReserve
 	if remaining <= 0 {
 		_ = bodyFile.Close()
 		failLowCacheArchiveWrite(job, "")
@@ -348,12 +457,41 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 
 	gzipBytes := capped.written
 	job.meta.GzipBodyBytes = gzipBytes
+	if job.meta.Current != nil {
+		// 本次客户端正文由 job.body 直接写入，写入成功即可读
+		job.meta.Current.Client.State = LowCacheArchiveSourceStateSaved
+		job.meta.Current.Client.Reason = ""
+		job.meta.Current.Client.GzipBytes = gzipBytes
+		job.meta.Current.Client.OriginalBytes = written
+	}
+	remaining = capped.remaining
+
+	// 本次上游正文：来源复制失败只影响该来源
+	if job.meta.Current != nil && job.capture != nil {
+		job.writeCapturedSource(job.capture.Current, LowCacheArchiveSourceUpstream, filepath.Join(job.tempDir, lowCacheArchiveUpstreamFileName), &remaining, &job.meta.Current.Upstream)
+	}
+
+	// 历史项：优先上游来源，其次客户端来源；空间不足时整份跳过
+	for index, candidate := range job.capture.candidatesOrNil() {
+		target := filepath.Join(job.tempDir, fmt.Sprintf(lowCacheArchiveHistoryDirFormat, index+1))
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			continue
+		}
+		meta := &job.meta.History[index]
+		job.writeCapturedSource(candidate, LowCacheArchiveSourceUpstream, filepath.Join(target, "upstream.json.gz"), &remaining, &meta.Upstream)
+		job.writeCapturedSource(candidate, LowCacheArchiveSourceClient, filepath.Join(target, "request.json.gz"), &remaining, &meta.Client)
+	}
+
+	lowCacheArchiveUpdateHistorySummary(&job.meta)
+
 	metaBytes, err = common.Marshal(job.meta)
 	if err != nil {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
 		return
 	}
-	if gzipBytes+int64(len(metaBytes)) > limit-lowCacheArchiveUsedBytes.Load() {
+	// 428 行的 remaining 已预留下初始 meta 的空间；最终 meta 只需在
+	// 预留与剩余之和内放下，避免把元数据空间重复扣除一遍
+	if int64(len(metaBytes)) > remaining+metaReserve {
 		failLowCacheArchiveWrite(job, "")
 		return
 	}
@@ -372,7 +510,148 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive publish failed: %v", err))
 		return
 	}
-	lowCacheArchiveUsedBytes.Add(gzipBytes + int64(len(metaBytes)))
+	lowCacheArchiveUsedBytes.Add(gzipBytes + int64(len(metaBytes)) + job.extraBytes)
+}
+
+// candidatesOrNil 返回冻结的历史候选，没有候选时为空切片。
+func (capture *lowCacheRecentArchiveCapture) candidatesOrNil() []*lowCacheRecentItem {
+	if capture == nil {
+		return nil
+	}
+	return capture.Candidates
+}
+
+// writeCapturedSource 原样复制一个近期来源的 gzip 快照到诊断包。任何失败都
+// 只更新该来源状态，删除半成品，不影响其他来源。
+func (job *lowCacheArchiveJob) writeCapturedSource(item *lowCacheRecentItem, source, dstPath string, remaining *int64, meta *lowCacheArchiveSourceMeta) {
+	if item == nil {
+		return
+	}
+	snapshot := snapshotLowCacheRecentItem(item)
+	meta.OriginalBytes = sourceOriginalBytes(snapshot, source)
+	var srcPath string
+	var captured lowCacheRecentSource
+	if source == LowCacheArchiveSourceUpstream {
+		captured = snapshot.Upstream
+		srcPath = snapshot.UpstreamPath
+	} else {
+		captured = snapshot.Client
+		srcPath = snapshot.ClientPath
+	}
+	if captured.State != lowCacheRecentSourceSaved {
+		if captured.State == "" || job.recentTimedOut {
+			// 等待预算内没有写完：包已发布，不能留下永远 pending 的来源
+			meta.State = LowCacheArchiveSourceStateWriteFailed
+			meta.Reason = "incomplete_body"
+			return
+		}
+		meta.State = captured.State
+		meta.Reason = captured.Reason
+		return
+	}
+	written, err := lowCacheRecentCopyFile(srcPath, dstPath, remaining)
+	if err != nil {
+		_ = os.Remove(dstPath)
+		if errors.Is(err, errLowCacheArchiveCapacity) {
+			meta.State = LowCacheArchiveSourceStateCapacityFull
+			meta.Reason = "capacity_full"
+		} else {
+			meta.State = LowCacheArchiveSourceStateWriteFailed
+			meta.Reason = "write_failed"
+		}
+		return
+	}
+	meta.State = LowCacheArchiveSourceStateSaved
+	meta.GzipBytes = written
+	job.extraBytes += written
+}
+
+// refreshMetaFromCapture 在等待近期写入完成后刷新本次项的可靠指标与来源状态。
+// 本次客户端正文仍由 job.body 直接写入 request.json.gz，状态由写入结果决定。
+func (job *lowCacheArchiveJob) refreshMetaFromCapture() {
+	if job.capture == nil || job.capture.Current == nil || job.meta.Current == nil {
+		return
+	}
+	snapshot := snapshotLowCacheRecentItem(job.capture.Current)
+	job.meta.Current.Cache = cacheMetaOf(snapshot)
+	job.meta.Current.SentAt = snapshot.SentAt
+	job.meta.Current.Status = snapshot.Status
+	job.meta.Current.Sequence = snapshot.Sequence
+	if snapshot.Upstream.State != "" {
+		job.meta.Current.Upstream.State = snapshot.Upstream.State
+		job.meta.Current.Upstream.Reason = snapshot.Upstream.Reason
+		job.meta.Current.Upstream.OriginalBytes = snapshot.Upstream.OriginalBytes
+	}
+	for index := range job.meta.History {
+		if index >= len(job.capture.Candidates) {
+			break
+		}
+		candidate := snapshotLowCacheRecentItem(job.capture.Candidates[index])
+		job.meta.History[index].Cache = cacheMetaOf(candidate)
+		job.meta.History[index].Status = candidate.Status
+		job.meta.History[index].SentAt = candidate.SentAt
+		job.meta.History[index].Sequence = candidate.Sequence
+	}
+}
+
+func sourceOriginalBytes(snapshot lowCacheRecentSnapshot, source string) int64 {
+	if source == LowCacheArchiveSourceUpstream {
+		return snapshot.Upstream.OriginalBytes
+	}
+	return snapshot.Client.OriginalBytes
+}
+
+func cacheMetaOf(snapshot lowCacheRecentSnapshot) *lowCacheArchiveCacheMeta {
+	if !snapshot.Metrics.Known {
+		return nil
+	}
+	return &lowCacheArchiveCacheMeta{
+		Source:         snapshot.Metrics.Source,
+		CacheRead:      snapshot.Metrics.CacheRead,
+		InputTotal:     snapshot.Metrics.InputTotal,
+		HitRate:        snapshot.Metrics.HitRate,
+		Classification: snapshot.Metrics.Classification,
+	}
+}
+
+// lowCacheArchiveUpdateHistorySummary 依据各历史项的可读来源归并历史状态。
+func lowCacheArchiveUpdateHistorySummary(meta *lowCacheArchiveMeta) {
+	if meta == nil {
+		return
+	}
+	switch {
+	case meta.HistoryRequested == nil:
+		meta.HistoryState = LowCacheHistoryStateUnavailable
+		if meta.HistoryReason == "" {
+			meta.HistoryReason = lowCacheHistoryReasonCaptureUnavailable
+		}
+	case *meta.HistoryRequested == 0:
+		meta.HistoryState = LowCacheHistoryStateDisabled
+		meta.HistoryReason = ""
+	case meta.IdentityKnown != nil && !*meta.IdentityKnown:
+		meta.HistoryState = LowCacheHistoryStateUnavailable
+		meta.HistoryReason = lowCacheHistoryReasonIdentityUnknown
+	default:
+		usable := 0
+		for _, item := range meta.History {
+			if item.Upstream.State == LowCacheArchiveSourceStateSaved || item.Client.State == LowCacheArchiveSourceStateSaved {
+				usable++
+			}
+		}
+		if len(meta.History) >= *meta.HistoryRequested && usable == len(meta.History) {
+			meta.HistoryState = LowCacheHistoryStateReady
+			meta.HistoryReason = ""
+			return
+		}
+		meta.HistoryState = LowCacheHistoryStatePartial
+		if meta.HistoryReason == "" {
+			if len(meta.History) < *meta.HistoryRequested {
+				meta.HistoryReason = lowCacheHistoryReasonCandidateShortage
+			} else {
+				meta.HistoryReason = lowCacheHistoryReasonSourceUnavailable
+			}
+		}
+	}
 }
 
 func failLowCacheArchiveWrite(job *lowCacheArchiveJob, message string) {
@@ -487,6 +766,8 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 	if !decision.InScope {
 		return nil, false
 	}
+	// 正常请求也更新近期元数据，随后才进入“不写日志元数据”的提前返回
+	UpdateLowCacheRecentMetrics(relayInfo, decision)
 	// 只有可靠的低命中／零命中才写诊断，避免为每个正常请求增加日志体积
 	if !decision.Reliable || decision.Classification == LowCacheClassificationNormal {
 		return nil, false
@@ -552,14 +833,27 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 		requestPath = c.Request.URL.Path
 	}
 
+	// 从近期缓冲转交本次项与已固定的历史候选；转交后由归档 job 释放
+	capture := takeLowCacheRecentForArchive(requestID)
+	identityKnown := relayInfo.LowCacheDiagnostic.ActualKnown && relayInfo.LowCacheDiagnostic.ActualModel != ""
+	if capture != nil && capture.IdentityKnown {
+		identityKnown = true
+	}
+
+	historyMeta := make([]lowCacheArchiveRequestMeta, 0, len(captureCandidates(capture)))
+	for _, candidate := range captureCandidates(capture) {
+		historyMeta = append(historyMeta, lowCacheArchiveRequestMetaOf(candidate))
+	}
+
 	job := &lowCacheArchiveJob{
 		ref:           ref,
 		finalDir:      finalDir,
 		tempDir:       filepath.Join(lowCacheArchiveTempRoot(), strings.ReplaceAll(ref, "/", "_")),
 		body:          reader,
 		expectedBytes: bodySize,
+		capture:       capture,
 		meta: lowCacheArchiveMeta{
-			Version:           lowCacheArchiveVersion,
+			Version:           lowCacheArchiveMetaVersionV2,
 			RequestID:         requestID,
 			CreatedAt:         now.Unix(),
 			ExpiresAt:         expiresAt,
@@ -570,8 +864,51 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 			CacheReadTokens:   decision.CacheRead,
 			InputTokensTotal:  decision.InputTotal,
 			HitRatePercent:    decision.HitRate,
+			HistoryRequested:  historyRequestedPointer(capture),
+			HistoryConfig:     common.GetPointer(settings.LowCacheArchiveHistoryCountClamped()),
+			IdentityKnown:     common.GetPointer(identityKnown),
+			History:           historyMeta,
+			Current: &lowCacheArchiveRequestMeta{
+				RequestID:   requestID,
+				Attempt:     relayInfo.RetryIndex,
+				SentAt:      now.Unix(),
+				Status:      lowCacheRecentStatusCompleted,
+				ChannelID:   relayInfo.GetChannelID(),
+				UserID:      relayInfo.UserId,
+				TokenID:     relayInfo.TokenId,
+				ClientModel: relayInfo.LowCacheDiagnostic.ClientModel,
+				RouteModel:  relayInfo.GetUpstreamModelName(),
+				ActualModel: relayInfo.LowCacheDiagnostic.ActualModel,
+				Format:      string(relayInfo.LowCacheOutboundFormat()),
+				Cache: &lowCacheArchiveCacheMeta{
+					Source:         decision.Source,
+					CacheRead:      decision.CacheRead,
+					InputTotal:     decision.InputTotal,
+					HitRate:        decision.HitRate,
+					Classification: decision.Classification,
+				},
+				Client:   lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStatePending},
+				Upstream: lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStateNotCaptured},
+			},
 		},
 	}
+	if capture != nil && capture.Current != nil {
+		snapshot := snapshotLowCacheRecentItem(capture.Current)
+		job.meta.Current.Attempt = snapshot.Attempt
+		job.meta.Current.Sequence = snapshot.Sequence
+		job.meta.Current.SentAt = snapshot.SentAt
+		job.meta.Current.Status = snapshot.Status
+		job.meta.Current.UserID = snapshot.UserID
+		job.meta.Current.TokenID = snapshot.TokenID
+		job.meta.Current.ClientModel = snapshot.ClientModel
+		job.meta.Current.RouteModel = snapshot.RouteModel
+		job.meta.Current.ActualModel = snapshot.ActualModel
+		job.meta.Current.Format = snapshot.Format
+		if cache := cacheMetaOf(snapshot); cache != nil {
+			job.meta.Current.Cache = cache
+		}
+	}
+	job.meta.HistoryReason = captureHistoryReason(capture)
 
 	info.Archive = LowCacheArchiveInfo{
 		State:             LowCacheArchiveStatePending,
@@ -598,6 +935,70 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 		info.Archive.OriginalBodyBytes = 0
 	}
 	return info, true
+}
+
+// captureCandidates 返回冻结的历史候选；没有采集上下文时为空。
+func captureCandidates(capture *lowCacheRecentArchiveCapture) []*lowCacheRecentItem {
+	if capture == nil {
+		return nil
+	}
+	return capture.Candidates
+}
+
+// historyRequestedPointer 返回发送时快照的 N；没有采集上下文时为 null。
+func historyRequestedPointer(capture *lowCacheRecentArchiveCapture) *int {
+	if capture == nil || !capture.RequestedKnown {
+		return nil
+	}
+	return common.GetPointer(capture.Requested)
+}
+
+func captureHistoryReason(capture *lowCacheRecentArchiveCapture) string {
+	if capture == nil || !capture.RequestedKnown {
+		return lowCacheHistoryReasonCaptureUnavailable
+	}
+	if capture.Requested <= 0 {
+		return ""
+	}
+	if !capture.IdentityKnown {
+		return lowCacheHistoryReasonIdentityUnknown
+	}
+	return capture.HistoryReason
+}
+
+// lowCacheArchiveRequestMetaOf 把近期项快照映射为诊断包内的历史项元数据。
+func lowCacheArchiveRequestMetaOf(item *lowCacheRecentItem) lowCacheArchiveRequestMeta {
+	snapshot := snapshotLowCacheRecentItem(item)
+	return lowCacheArchiveRequestMeta{
+		RequestID:   snapshot.RequestID,
+		Attempt:     snapshot.Attempt,
+		Sequence:    snapshot.Sequence,
+		SentAt:      snapshot.SentAt,
+		Status:      snapshot.Status,
+		ChannelID:   snapshot.ChannelID,
+		UserID:      snapshot.UserID,
+		TokenID:     snapshot.TokenID,
+		ClientModel: snapshot.ClientModel,
+		RouteModel:  snapshot.RouteModel,
+		ActualModel: snapshot.ActualModel,
+		Format:      snapshot.Format,
+		Cache:       cacheMetaOf(snapshot),
+		Client:      lowCacheArchiveSourceMetaFromSnapshot(snapshot.Client),
+		Upstream:    lowCacheArchiveSourceMetaFromSnapshot(snapshot.Upstream),
+	}
+}
+
+func lowCacheArchiveSourceMetaFromSnapshot(src lowCacheRecentSource) lowCacheArchiveSourceMeta {
+	state := src.State
+	if state == "" {
+		state = LowCacheArchiveSourceStatePending
+	}
+	return lowCacheArchiveSourceMeta{
+		State:         state,
+		Reason:        src.Reason,
+		OriginalBytes: src.OriginalBytes,
+		GzipBytes:     src.GzipBytes,
+	}
 }
 
 // enqueueLowCacheArchive 非阻塞提交；队列满时立即关闭 reader 并返回 false。
@@ -779,8 +1180,23 @@ func ReadLowCacheArchiveBody(info LowCacheArchiveInfo) ([]byte, error) {
 	if info.OriginalBodyBytes > 0 && meta.OriginalBodyBytes != info.OriginalBodyBytes {
 		return nil, common.NewMessage("Request body sample metadata does not match")
 	}
+	return readLowCacheArchiveFile(dir, filepath.Join(dir, lowCacheArchiveBodyFileName), meta.OriginalBodyBytes, meta.GzipBodyBytes)
+}
 
-	file, err := os.Open(filepath.Join(dir, lowCacheArchiveBodyFileName))
+// readLowCacheArchiveFile 按记录的原始长度有界解压并核对完整性。
+func readLowCacheArchiveFile(dir string, path string, originalBytes, gzipBytes int64) ([]byte, error) {
+	filePath := path
+	if filePath == "" {
+		filePath = filepath.Join(dir, lowCacheArchiveBodyFileName)
+	}
+	stat, err := os.Stat(filePath)
+	if err != nil || !stat.Mode().IsRegular() {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	if gzipBytes > 0 && stat.Size() != gzipBytes {
+		return nil, common.NewMessage("Request body sample is corrupted")
+	}
+	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, common.NewMessage("Request body sample is unavailable")
 	}
@@ -793,7 +1209,7 @@ func ReadLowCacheArchiveBody(info LowCacheArchiveInfo) ([]byte, error) {
 	defer gzReader.Close()
 
 	// 以原始长度加一作为有界读取上限，读完核对实际长度
-	limit := meta.OriginalBodyBytes + 1
+	limit := originalBytes + 1
 	if limit <= 0 {
 		return nil, common.NewMessage("Request body sample is corrupted")
 	}
@@ -801,8 +1217,253 @@ func ReadLowCacheArchiveBody(info LowCacheArchiveInfo) ([]byte, error) {
 	if err != nil {
 		return nil, common.NewMessage("Request body sample is corrupted")
 	}
-	if int64(len(body)) != meta.OriginalBodyBytes {
+	if int64(len(body)) != originalBytes {
 		return nil, common.NewMessage("Request body sample is incomplete")
 	}
 	return body, nil
+}
+
+// ErrLowCacheArchiveItemNotFound 表示合法格式的项不属于该父诊断包。
+var ErrLowCacheArchiveItemNotFound = errors.New("low cache archive item not found")
+
+// LowCacheArchiveSourceView 是某个正文来源的可读状态；不包含磁盘路径。
+type LowCacheArchiveSourceView struct {
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	OriginalBytes int64  `json:"original_bytes"`
+	GzipBytes     int64  `json:"gzip_bytes,omitempty"`
+}
+
+// LowCacheArchiveItemView 是诊断包内一个请求项的可展示元数据。
+type LowCacheArchiveItemView struct {
+	ItemID           string                    `json:"item_id"`
+	RequestID        string                    `json:"request_id,omitempty"`
+	Attempt          int                       `json:"attempt"`
+	Sequence         uint64                    `json:"sequence,omitempty"`
+	SentAt           int64                     `json:"sent_at,omitempty"`
+	Status           string                    `json:"status,omitempty"`
+	ChannelID        int                       `json:"channel_id,omitempty"`
+	UserID           int                       `json:"user_id,omitempty"`
+	TokenID          int                       `json:"token_id,omitempty"`
+	ClientModel      string                    `json:"client_model,omitempty"`
+	RouteModel       string                    `json:"route_model,omitempty"`
+	ActualModel      string                    `json:"actual_model,omitempty"`
+	Format           string                    `json:"format,omitempty"`
+	Classification   string                    `json:"classification,omitempty"`
+	CacheReadTokens  *int64                    `json:"cache_read_tokens"`
+	InputTokensTotal *int64                    `json:"input_tokens_total"`
+	HitRatePercent   *float64                  `json:"hit_rate_percent"`
+	Client           LowCacheArchiveSourceView `json:"client"`
+	Upstream         LowCacheArchiveSourceView `json:"upstream"`
+}
+
+// LowCacheArchiveSelection 是扩展读取接口的结果，正文只在所选来源可读时返回。
+type LowCacheArchiveSelection struct {
+	ArchiveVersion   int
+	HistoryState     string
+	HistoryRequested *int
+	HistoryReason    string
+	Items            []LowCacheArchiveItemView
+	HistoryAvailable int
+	SelectedItemID   string
+	SelectedSource   string
+	BodyState        string
+	BodyReason       string
+	Body             []byte
+}
+
+// ReadLowCacheArchiveSelection 读取父归档包中选中的项与正文来源。v1 包只提供
+// 本次客户端正文；历史与上游来源明确标记为未记录。
+func ReadLowCacheArchiveSelection(info LowCacheArchiveInfo, itemID, source string) (*LowCacheArchiveSelection, error) {
+	if info.Ref == "" {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	dir, ok := lowCacheArchiveFinalDir(info.Ref)
+	if !ok {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	metaBytes, err := os.ReadFile(filepath.Join(dir, lowCacheArchiveMetaFileName))
+	if err != nil {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	var meta lowCacheArchiveMeta
+	if err := common.Unmarshal(metaBytes, &meta); err != nil {
+		return nil, common.NewMessage("Request body sample is unavailable")
+	}
+	if info.OriginalBodyBytes > 0 && meta.OriginalBodyBytes != info.OriginalBodyBytes {
+		return nil, common.NewMessage("Request body sample metadata does not match")
+	}
+
+	selection := &LowCacheArchiveSelection{
+		ArchiveVersion: meta.Version,
+		SelectedItemID: itemID,
+		SelectedSource: source,
+	}
+
+	if meta.Version < lowCacheArchiveMetaVersionV2 {
+		selection.HistoryState = LowCacheHistoryStateNotRecorded
+		selection.Items = []LowCacheArchiveItemView{{
+			ItemID:    lowCacheArchiveCurrentItemID,
+			RequestID: meta.RequestID,
+			Status:    lowCacheRecentStatusCompleted,
+			Client: LowCacheArchiveSourceView{
+				State:         LowCacheArchiveSourceStateSaved,
+				OriginalBytes: meta.OriginalBodyBytes,
+				GzipBytes:     meta.GzipBodyBytes,
+			},
+			Upstream: LowCacheArchiveSourceView{State: LowCacheArchiveSourceStateNotRecorded},
+		}}
+		if itemID != lowCacheArchiveCurrentItemID {
+			return nil, ErrLowCacheArchiveItemNotFound
+		}
+		if source != LowCacheArchiveSourceClient {
+			selection.BodyState = LowCacheArchiveSourceStateNotRecorded
+			selection.BodyReason = LowCacheHistoryStateNotRecorded
+			return selection, nil
+		}
+		selection.BodyState = LowCacheArchiveSourceStateSaved
+		body, readErr := readLowCacheArchiveFile(dir, "", meta.OriginalBodyBytes, meta.GzipBodyBytes)
+		if readErr != nil {
+			selection.BodyState = LowCacheArchiveSourceStateWriteFailed
+			selection.BodyReason = "archive_unavailable"
+			return selection, nil
+		}
+		selection.Body = body
+		return selection, nil
+	}
+
+	selection.HistoryState = meta.HistoryState
+	selection.HistoryRequested = meta.HistoryRequested
+	selection.HistoryReason = meta.HistoryReason
+	selection.Items = lowCacheArchiveItemViews(meta)
+	selection.HistoryAvailable = lowCacheArchiveHistoryAvailable(selection.Items)
+	if selection.HistoryState == "" {
+		selection.HistoryState = LowCacheHistoryStateNotRecorded
+	}
+
+	index := -1
+	for i := range selection.Items {
+		if selection.Items[i].ItemID == itemID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return nil, ErrLowCacheArchiveItemNotFound
+	}
+	item := &selection.Items[index]
+	var selectedSource LowCacheArchiveSourceView
+	if source == LowCacheArchiveSourceUpstream {
+		selectedSource = item.Upstream
+	} else {
+		selectedSource = item.Client
+	}
+	selection.BodyState = selectedSource.State
+	selection.BodyReason = selectedSource.Reason
+	if selectedSource.State != LowCacheArchiveSourceStateSaved {
+		return selection, nil
+	}
+
+	path := ""
+	switch {
+	case itemID == lowCacheArchiveCurrentItemID && source == LowCacheArchiveSourceUpstream:
+		path = filepath.Join(dir, lowCacheArchiveUpstreamFileName)
+	case itemID != lowCacheArchiveCurrentItemID && source == LowCacheArchiveSourceUpstream:
+		path = filepath.Join(dir, itemID, "upstream.json.gz")
+	case itemID != lowCacheArchiveCurrentItemID:
+		path = filepath.Join(dir, itemID, "request.json.gz")
+	default:
+		path = filepath.Join(dir, lowCacheArchiveBodyFileName)
+	}
+	body, readErr := readLowCacheArchiveFile(dir, path, selectedSource.OriginalBytes, selectedSource.GzipBytes)
+	if readErr != nil {
+		selection.BodyState = LowCacheArchiveSourceStateWriteFailed
+		selection.BodyReason = "archive_unavailable"
+		return selection, nil
+	}
+	selection.Body = body
+	return selection, nil
+}
+
+func lowCacheArchiveItemViews(meta lowCacheArchiveMeta) []LowCacheArchiveItemView {
+	views := make([]LowCacheArchiveItemView, 0, len(meta.History)+1)
+	if meta.Current != nil {
+		views = append(views, lowCacheArchiveCurrentView(*meta.Current))
+	} else {
+		views = append(views, lowCacheArchiveCurrentView(lowCacheArchiveRequestMeta{
+			RequestID: meta.RequestID,
+			Status:    lowCacheRecentStatusCompleted,
+			Client:    lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStateSaved, OriginalBytes: meta.OriginalBodyBytes, GzipBytes: meta.GzipBodyBytes},
+			Upstream:  lowCacheArchiveSourceMeta{State: LowCacheArchiveSourceStateNotCaptured},
+			Cache: &lowCacheArchiveCacheMeta{
+				Source:         meta.Source,
+				CacheRead:      meta.CacheReadTokens,
+				InputTotal:     meta.InputTokensTotal,
+				HitRate:        meta.HitRatePercent,
+				Classification: LowCacheClassificationUnknown,
+			},
+		}))
+	}
+	for index, item := range meta.History {
+		view := lowCacheArchiveItemViewOf(item)
+		view.ItemID = fmt.Sprintf("previous-%d", index+1)
+		views = append(views, view)
+	}
+	return views
+}
+
+func lowCacheArchiveCurrentView(item lowCacheArchiveRequestMeta) LowCacheArchiveItemView {
+	view := lowCacheArchiveItemViewOf(item)
+	view.ItemID = lowCacheArchiveCurrentItemID
+	return view
+}
+
+func lowCacheArchiveItemViewOf(item lowCacheArchiveRequestMeta) LowCacheArchiveItemView {
+	view := LowCacheArchiveItemView{
+		RequestID:   item.RequestID,
+		Attempt:     item.Attempt,
+		Sequence:    item.Sequence,
+		SentAt:      item.SentAt,
+		Status:      item.Status,
+		ChannelID:   item.ChannelID,
+		UserID:      item.UserID,
+		TokenID:     item.TokenID,
+		ClientModel: item.ClientModel,
+		RouteModel:  item.RouteModel,
+		ActualModel: item.ActualModel,
+		Format:      item.Format,
+		Client: LowCacheArchiveSourceView{
+			State:         item.Client.State,
+			Reason:        item.Client.Reason,
+			OriginalBytes: item.Client.OriginalBytes,
+			GzipBytes:     item.Client.GzipBytes,
+		},
+		Upstream: LowCacheArchiveSourceView{
+			State:         item.Upstream.State,
+			Reason:        item.Upstream.Reason,
+			OriginalBytes: item.Upstream.OriginalBytes,
+			GzipBytes:     item.Upstream.GzipBytes,
+		},
+	}
+	if item.Cache != nil {
+		view.Classification = item.Cache.Classification
+		view.CacheReadTokens = &item.Cache.CacheRead
+		view.InputTokensTotal = &item.Cache.InputTotal
+		view.HitRatePercent = &item.Cache.HitRate
+	}
+	return view
+}
+
+// lowCacheArchiveHistoryAvailable 统计至少有一种完整正文的历史项。
+func lowCacheArchiveHistoryAvailable(items []LowCacheArchiveItemView) int {
+	available := 0
+	for _, item := range items {
+		if item.ItemID == lowCacheArchiveCurrentItemID {
+			continue
+		}
+		if item.Client.State == LowCacheArchiveSourceStateSaved || item.Upstream.State == LowCacheArchiveSourceStateSaved {
+			available++
+		}
+	}
+	return available
 }

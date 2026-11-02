@@ -29,6 +29,7 @@ import type {
   GetLogStatsResponse,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  LowCacheBodySource,
   LowCacheRequestBodyData,
   TaskArtifactsResponse,
   UserInfo,
@@ -178,16 +179,29 @@ const taskArtifactRequestConfig = {
 /**
  * Load one archived request body on demand. The body is never prefetched and
  * never cached by the client; closing the dialog aborts the request.
+ * item_id/source select one item and body source inside the same package.
  */
 export async function getLowCacheRequestBody(
   requestId: string,
-  options: { signal?: AbortSignal } = {}
+  options: {
+    signal?: AbortSignal
+    itemId?: string
+    source?: LowCacheBodySource
+  } = {}
 ): Promise<LowCacheRequestBodyData> {
+  const params = new URLSearchParams()
+  if (options.itemId && options.itemId !== 'current') {
+    params.set('item_id', options.itemId)
+  }
+  if (options.source === 'upstream') {
+    params.set('source', 'upstream')
+  }
+  const query = params.size > 0 ? `?${params.toString()}` : ''
   const res = await api.get<{
     success: boolean
     message?: string
     data?: LowCacheRequestBodyData
-  }>(`/api/log/request-body/${encodeURIComponent(requestId)}`, {
+  }>(`/api/log/request-body/${encodeURIComponent(requestId)}${query}`, {
     signal: options.signal,
     // 每次打开弹窗都要独立请求：共享 in-flight promise 会让关闭时的一次中止影响另一次
     disableDuplicate: true,

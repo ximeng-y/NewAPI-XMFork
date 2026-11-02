@@ -118,6 +118,8 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.low_cache_archive_retention_days'] ?? 7,
           'log_setting.low_cache_archive_max_storage_mib':
             settings['log_setting.low_cache_archive_max_storage_mib'] ?? 1024,
+          'log_setting.low_cache_archive_history_count':
+            settings['log_setting.low_cache_archive_history_count'] ?? 5,
         }}
       />
     ),

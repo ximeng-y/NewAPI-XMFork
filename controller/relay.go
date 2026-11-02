@@ -136,6 +136,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
 	}
+	// 采集上下文与本请求绑定；客户端模型在模型映射/转换前固定
+	service.InitLowCacheRequestCapture(c, relayInfo)
+	defer service.FinishLowCacheRequestCapture(relayInfo)
 
 	defer func() {
 		recovered := recover()
@@ -180,6 +183,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
+		// 每次尝试重置发送身份并释放上一尝试持有的近期请求引用
+		service.BeginLowCacheAttempt(relayInfo)
 		service.ResetUpstreamErrorCapture(c)
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
@@ -217,6 +222,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError == nil {
+			service.MarkLowCacheAttemptSucceeded(relayInfo)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
@@ -224,6 +230,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		service.MarkLowCacheAttemptFailed(relayInfo)
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
