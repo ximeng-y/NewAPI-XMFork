@@ -223,14 +223,66 @@ export function getThroughputColor(
 }
 
 /**
+ * Input for throughput (TPS) calculation. Times are in seconds, frtMs and
+ * durationMs in milliseconds. durationMs is the real total duration recorded
+ * on new logs; older logs only have the integer-second use_time.
+ */
+export interface TokensPerSecondInput {
+  useTimeSec: number
+  completionTokens: number
+  isStream: boolean
+  frtMs?: number
+  durationMs?: number
+}
+
+/**
+ * Get generated tokens per second. Streams subtract the first-response wait
+ * from the total duration; non-stream requests keep the original
+ * completionTokens / use_time formula. A negative result means the recorded
+ * first response came after the total duration, and is returned as-is so the
+ * display layer can render it as `-`.
+ */
+export function getTokensPerSecond(
+  input: TokensPerSecondInput
+): number | null {
+  if (!Number.isFinite(input.completionTokens) || input.completionTokens <= 0) {
+    return null
+  }
+
+  if (!input.isStream) {
+    if (!Number.isFinite(input.useTimeSec) || input.useTimeSec <= 0) return null
+    const tokensPerSecond = input.completionTokens / input.useTimeSec
+    return Number.isFinite(tokensPerSecond) ? tokensPerSecond : null
+  }
+
+  const totalMs =
+    input.durationMs != null && Number.isFinite(input.durationMs)
+      ? input.durationMs
+      : input.useTimeSec * 1000
+  const subtractMs =
+    input.frtMs != null && Number.isFinite(input.frtMs) && input.frtMs >= 0
+      ? input.frtMs
+      : 0
+  const generateSeconds = (totalMs - subtractMs) / 1000
+  if (!Number.isFinite(generateSeconds) || generateSeconds === 0) return null
+
+  const tokensPerSecond = input.completionTokens / generateSeconds
+  return Number.isFinite(tokensPerSecond) ? tokensPerSecond : null
+}
+
+/**
  * Get response color using throughput only when enough output tokens exist.
  */
 export function getResponseTimeColor(
-  seconds: number,
-  completionTokens: number
+  input: TokensPerSecondInput
 ): 'success' | 'warning' | 'danger' {
-  if (completionTokens < 100 || seconds <= 0) return getTimeColor(seconds)
-  return getThroughputColor(completionTokens / seconds)
+  if (input.completionTokens < 100) return getTimeColor(input.useTimeSec)
+
+  const tokensPerSecond = getTokensPerSecond(input)
+  if (tokensPerSecond == null || tokensPerSecond <= 0) {
+    return getTimeColor(input.useTimeSec)
+  }
+  return getThroughputColor(tokensPerSecond)
 }
 
 /**

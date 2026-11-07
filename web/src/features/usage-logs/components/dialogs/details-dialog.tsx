@@ -791,10 +791,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   className={cn(
                     'font-medium',
                     timingTextColorClass(
-                      getResponseTimeColor(
-                        props.log.use_time,
-                        props.log.completion_tokens
-                      )
+                      getResponseTimeColor({
+                        useTimeSec: props.log.use_time,
+                        completionTokens: props.log.completion_tokens,
+                        isStream: props.log.is_stream,
+                        frtMs: other?.frt,
+                        durationMs: other?.duration_ms,
+                      })
                     )
                   )}
                 >
