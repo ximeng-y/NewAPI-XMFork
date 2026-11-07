@@ -71,6 +71,7 @@ import {
   logTokenName,
   renderAuditContent,
   renderLogContent,
+  getTokensPerSecond,
 } from '../../lib/format'
 import type { FoldableLog } from '../../lib/log-folding'
 import {
@@ -763,10 +764,13 @@ export function useCommonLogsColumns(
 
           const useTime = row.getValue('use_time') as number
           const other = parseLogOther(log.other)
-          const tokensPerSecond =
-            useTime > 0 && log.completion_tokens > 0
-              ? log.completion_tokens / useTime
-              : null
+          const tokensPerSecond = getTokensPerSecond({
+            useTimeSec: useTime,
+            completionTokens: log.completion_tokens,
+            isStream: log.is_stream,
+            frtMs: other?.frt,
+            durationMs: other?.duration_ms,
+          })
 
           return (
             <StreamTpsCell
@@ -869,6 +873,7 @@ export function useCommonLogsColumns(
               useTimeSec={useTime}
               completionTokens={log.completion_tokens}
               frtMs={other?.frt}
+              durationMs={other?.duration_ms}
               isStream={log.is_stream}
             />
           )

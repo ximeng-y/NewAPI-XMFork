@@ -54,6 +54,8 @@ interface TimingMetricsCellProps {
   useTimeSec: number
   completionTokens: number
   frtMs?: number
+  /** Real total duration in milliseconds; absent on older logs. */
+  durationMs?: number
   isStream: boolean
   className?: string
   /**
@@ -76,10 +78,13 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     firstTokenSeconds == null
       ? 'neutral'
       : getFirstResponseTimeColor(firstTokenSeconds)
-  const totalTimeVariant = getResponseTimeColor(
-    props.useTimeSec,
-    props.completionTokens
-  )
+  const totalTimeVariant = getResponseTimeColor({
+    useTimeSec: props.useTimeSec,
+    completionTokens: props.completionTokens,
+    isStream: props.isStream,
+    frtMs: props.frtMs,
+    durationMs: props.durationMs,
+  })
   const firstTokenLabel =
     firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
   const totalTimeLabel = formatUseTime(props.useTimeSec)
@@ -172,10 +177,16 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
   const { t } = useTranslation()
   const showStreamError =
     props.isStream && props.streamStatus && props.streamStatus.status !== 'ok'
-  const tpsLabel =
-    props.tokensPerSecond != null
-      ? `${Math.round(props.tokensPerSecond)} t/s`
-      : '—'
+  let tpsLabel = '—'
+  if (props.tokensPerSecond != null) {
+    // A negative value means the first response was recorded after the total
+    // duration. Rounding would turn a small negative into "-0", so decide on
+    // the raw value and show a bare "-" instead.
+    tpsLabel =
+      props.tokensPerSecond < 0
+        ? '-'
+        : `${Math.round(props.tokensPerSecond)} t/s`
+  }
   let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
   if (props.isTask) {
     streamLabel = props.isSyncTask ? t('Sync') : t('Async')
