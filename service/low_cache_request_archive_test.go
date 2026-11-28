@@ -259,8 +259,8 @@ func TestCleanupLowCacheArchivesReclaimsCurrentDayInFiveItemBatches(t *testing.T
 			},
 		},
 		{
-			name:         "still over after first batch removes another item",
-			reclaimCount: 6,
+			name:         "still over after first batch removes a second full batch",
+			reclaimCount: 10,
 			limitAfter: func(total, itemSize int64) int64 {
 				return total - 6*itemSize
 			},
