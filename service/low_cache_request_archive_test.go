@@ -289,6 +289,23 @@ func TestCleanupLowCacheArchivesMeasuresAndExpiresDamagedLegalPackage(t *testing
 	assert.Zero(t, lowCacheArchiveUsedBytes.Load())
 }
 
+func TestCleanupLowCacheArchiveEvictedMarkersKeepsResidualReceipt(t *testing.T) {
+	prepareLowCacheArchiveTestRoot(t)
+	now := time.Now().UTC()
+	date := now.Format("2006-01-02")
+	ref, _ := createLowCacheArchiveTestPackage(t, date, "0000000000000001", now.Add(-time.Hour), "body")
+	sampleDir, ok := lowCacheArchiveFinalDir(ref)
+	require.True(t, ok)
+	require.NoError(t, writeLowCacheArchiveEvictedMarker(ref, now.Add(-time.Hour).Unix()))
+
+	cleanupLowCacheArchiveEvictedMarkers(now)
+	assert.True(t, hasLowCacheArchiveEvictedMarker(ref))
+
+	require.NoError(t, os.RemoveAll(sampleDir))
+	cleanupLowCacheArchiveEvictedMarkers(now)
+	assert.False(t, hasLowCacheArchiveEvictedMarker(ref))
+}
+
 func TestCleanupLowCacheArchivesStopsAfterOldDayPartialRemoval(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 目录只读属性不能稳定制造部分删除")
@@ -312,9 +329,43 @@ func TestCleanupLowCacheArchivesStopsAfterOldDayPartialRemoval(t *testing.T) {
 	cleanupLowCacheArchivesAt(now, oldSize+currentSize-1)
 
 	assert.DirExists(t, oldDir)
+	assert.True(t, hasLowCacheArchiveEvictedMarker(oldRef))
 	assert.True(t, hasLowCacheArchiveSample(currentRef, int64(len(body))))
-	assert.False(t, hasLowCacheArchiveEvictedMarker(oldRef))
 	assert.Equal(t, currentSize, lowCacheArchiveUsedBytes.Load())
+	assert.Equal(t, LowCacheArchiveStateWriteFailed, ResolveLowCacheArchiveState(LowCacheArchiveInfo{
+		State:             LowCacheArchiveStatePending,
+		Ref:               oldRef,
+		OriginalBodyBytes: int64(len(body)),
+		ExpiresAt:         now.Add(24 * time.Hour).Unix(),
+	}, now.Unix()))
+
+	require.NoError(t, os.Chmod(oldDateDir, 0o700))
+	cleanupLowCacheArchivesAt(now, oldSize+currentSize-1)
+
+	_, err := os.Stat(oldDir)
+	assert.True(t, os.IsNotExist(err))
+	assert.True(t, hasLowCacheArchiveEvictedMarker(oldRef))
+	assert.True(t, hasLowCacheArchiveSample(currentRef, int64(len(body))))
+	assert.Equal(t, currentSize, lowCacheArchiveUsedBytes.Load())
+}
+
+func TestCleanupLowCacheArchivesRetriesCurrentResidualAfterRestart(t *testing.T) {
+	prepareLowCacheArchiveTestRoot(t)
+	now := time.Now().UTC()
+	date := now.Format("2006-01-02")
+	body := "current-residual-body"
+	ref, _ := createLowCacheArchiveTestPackage(t, date, "0000000000000001", now.Add(-time.Hour), body)
+	sampleDir, ok := lowCacheArchiveFinalDir(ref)
+	require.True(t, ok)
+	require.NoError(t, writeLowCacheArchiveEvictedMarker(ref, now.Add(24*time.Hour).Unix()))
+	require.NoError(t, os.Remove(filepath.Join(sampleDir, lowCacheArchiveMetaFileName)))
+
+	cleanupLowCacheArchivesAt(now, 1<<60)
+
+	_, err := os.Stat(sampleDir)
+	assert.True(t, os.IsNotExist(err))
+	assert.True(t, hasLowCacheArchiveEvictedMarker(ref))
+	assert.Zero(t, lowCacheArchiveUsedBytes.Load())
 }
 
 func TestCleanupLowCacheArchivesReadsLatestLimitAfterLock(t *testing.T) {
@@ -348,6 +399,56 @@ func TestCleanupLowCacheArchivesReadsLatestLimitAfterLock(t *testing.T) {
 	}
 	assert.True(t, hasLowCacheArchiveSample(oldRef, int64(len(body))))
 	assert.True(t, hasLowCacheArchiveSample(currentRef, int64(len(body))))
+}
+
+func TestCleanupLowCacheArchivesStopsCurrentBatchAfterPartialFailure(t *testing.T) {
+	prepareLowCacheArchiveTestRoot(t)
+	now := time.Now().UTC()
+	date := now.Format("2006-01-02")
+	body := "current-batch-body"
+	refs := make([]string, 0, 12)
+	sizes := make([]int64, 0, 12)
+	var total int64
+	for i := range 12 {
+		ref, size := createLowCacheArchiveTestPackage(
+			t,
+			date,
+			fmt.Sprintf("%016x", i+1),
+			now.Add(-time.Duration(12-i)*time.Minute),
+			body,
+		)
+		refs = append(refs, ref)
+		sizes = append(sizes, size)
+		total += size
+	}
+
+	blockedMarkerPath, ok := lowCacheArchiveEvictedMarkerPath(refs[0])
+	require.True(t, ok)
+	require.NoError(t, os.MkdirAll(filepath.Dir(blockedMarkerPath), 0o700))
+	require.NoError(t, os.Mkdir(blockedMarkerPath, 0o700))
+
+	limit := total
+	for _, size := range sizes[:6] {
+		limit -= size
+	}
+	cleanupLowCacheArchivesAt(now, limit)
+
+	assert.True(t, hasLowCacheArchiveSample(refs[0], int64(len(body))))
+	var expectedUsed int64
+	for i, ref := range refs {
+		if i == 0 {
+			expectedUsed += sizes[i]
+			continue
+		}
+		if i < lowCacheArchiveCurrentDayBatch {
+			assert.False(t, hasLowCacheArchiveSample(ref, int64(len(body))))
+			assert.True(t, hasLowCacheArchiveEvictedMarker(ref))
+			continue
+		}
+		assert.True(t, hasLowCacheArchiveSample(ref, int64(len(body))))
+		expectedUsed += sizes[i]
+	}
+	assert.Equal(t, expectedUsed, lowCacheArchiveUsedBytes.Load())
 }
 
 func TestCleanupLowCacheArchivesReclaimsCurrentDayInFiveItemBatches(t *testing.T) {
