@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +183,20 @@ func createLowCacheArchiveTestPackage(
 	return ref, size
 }
 
+func setLowCacheArchiveMaxStorageMiB(t *testing.T, value int) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	setting := operation_setting.GetLogSetting()
+	previous := setting.LowCacheArchiveMaxStorageMiB
+	setting.LowCacheArchiveMaxStorageMiB = value
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		setting.LowCacheArchiveMaxStorageMiB = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+}
+
 func TestLowCacheArchiveWritePublishesBeforeCapacityReclaim(t *testing.T) {
 	prepareLowCacheArchiveTestRoot(t)
 	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
@@ -239,6 +254,100 @@ func TestCleanupLowCacheArchivesUsesStrictCapacityBoundary(t *testing.T) {
 	assert.True(t, hasLowCacheArchiveEvictedMarker(oldRef1))
 	assert.True(t, hasLowCacheArchiveEvictedMarker(oldRef2))
 	assert.Equal(t, currentSize, lowCacheArchiveUsedBytes.Load())
+}
+
+func TestCleanupLowCacheArchivesMeasuresAndExpiresDamagedLegalPackage(t *testing.T) {
+	prepareLowCacheArchiveTestRoot(t)
+	now := time.Now().UTC()
+	date := now.Format("2006-01-02")
+	body := strings.Repeat("damaged-body-", 128)
+
+	ref, _ := createLowCacheArchiveTestPackage(t, date, "0000000000000001", now.Add(-8*24*time.Hour), body)
+	sampleDir, ok := lowCacheArchiveFinalDir(ref)
+	require.True(t, ok)
+	require.NoError(t, os.Remove(filepath.Join(sampleDir, lowCacheArchiveMetaFileName)))
+	oldTime := now.Add(-8 * 24 * time.Hour)
+	require.NoError(t, os.Chtimes(sampleDir, oldTime, oldTime))
+
+	unrelatedRootDir := filepath.Join(lowCacheArchiveRootDir(), "manual")
+	require.NoError(t, os.MkdirAll(unrelatedRootDir, 0o700))
+	unrelatedRootFile := filepath.Join(unrelatedRootDir, "keep.txt")
+	require.NoError(t, os.WriteFile(unrelatedRootFile, []byte("keep"), 0o600))
+	unrelatedSampleDir := filepath.Join(filepath.Dir(sampleDir), "not-a-sample")
+	require.NoError(t, os.MkdirAll(unrelatedSampleDir, 0o700))
+	unrelatedSampleFile := filepath.Join(unrelatedSampleDir, "keep.txt")
+	require.NoError(t, os.WriteFile(unrelatedSampleFile, []byte("keep"), 0o600))
+
+	assert.Equal(t, int64(len(body)), lowCacheArchiveCurrentUsage())
+	cleanupLowCacheArchivesAt(now, 1<<60)
+
+	_, err := os.Stat(sampleDir)
+	assert.True(t, os.IsNotExist(err))
+	assert.FileExists(t, unrelatedRootFile)
+	assert.FileExists(t, unrelatedSampleFile)
+	assert.False(t, hasLowCacheArchiveEvictedMarker(ref))
+	assert.Zero(t, lowCacheArchiveUsedBytes.Load())
+}
+
+func TestCleanupLowCacheArchivesStopsAfterOldDayPartialRemoval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 目录只读属性不能稳定制造部分删除")
+	}
+	prepareLowCacheArchiveTestRoot(t)
+	now := time.Now().UTC()
+	oldDate := now.AddDate(0, 0, -1).Format("2006-01-02")
+	currentDate := now.Format("2006-01-02")
+	body := "old-and-current-body"
+
+	oldRef, oldSize := createLowCacheArchiveTestPackage(t, oldDate, "0000000000000001", now.Add(-25*time.Hour), body)
+	currentRef, currentSize := createLowCacheArchiveTestPackage(t, currentDate, "0000000000000002", now.Add(-time.Hour), body)
+	oldDir, ok := lowCacheArchiveFinalDir(oldRef)
+	require.True(t, ok)
+	oldDateDir := filepath.Dir(oldDir)
+	require.NoError(t, os.Chmod(oldDateDir, 0o500))
+	t.Cleanup(func() {
+		_ = os.Chmod(oldDateDir, 0o700)
+	})
+
+	cleanupLowCacheArchivesAt(now, oldSize+currentSize-1)
+
+	assert.DirExists(t, oldDir)
+	assert.True(t, hasLowCacheArchiveSample(currentRef, int64(len(body))))
+	assert.False(t, hasLowCacheArchiveEvictedMarker(oldRef))
+	assert.Equal(t, currentSize, lowCacheArchiveUsedBytes.Load())
+}
+
+func TestCleanupLowCacheArchivesReadsLatestLimitAfterLock(t *testing.T) {
+	prepareLowCacheArchiveTestRoot(t)
+	setLowCacheArchiveMaxStorageMiB(t, 1)
+	now := time.Now().UTC()
+	oldDate := now.AddDate(0, 0, -1).Format("2006-01-02")
+	currentDate := now.Format("2006-01-02")
+	body := strings.Repeat("x", 700*1024)
+
+	oldRef, _ := createLowCacheArchiveTestPackage(t, oldDate, "0000000000000001", now.Add(-25*time.Hour), body)
+	currentRef, _ := createLowCacheArchiveTestPackage(t, currentDate, "0000000000000002", now.Add(-time.Hour), body)
+
+	lowCacheArchiveCapacityMu.Lock()
+	started := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		close(started)
+		cleanupLowCacheArchives()
+		close(done)
+	}()
+	<-started
+	runtime.Gosched()
+	setLowCacheArchiveMaxStorageMiB(t, 2)
+	lowCacheArchiveCapacityMu.Unlock()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not finish after capacity lock was released")
+	}
+	assert.True(t, hasLowCacheArchiveSample(oldRef, int64(len(body))))
+	assert.True(t, hasLowCacheArchiveSample(currentRef, int64(len(body))))
 }
 
 func TestCleanupLowCacheArchivesReclaimsCurrentDayInFiveItemBatches(t *testing.T) {
@@ -330,6 +439,14 @@ func TestResolveLowCacheArchiveStateDistinguishesReclaimedFromMissing(t *testing
 	assert.Equal(t, LowCacheArchiveStateEvicted, ResolveLowCacheArchiveState(LowCacheArchiveInfo{
 		State:             LowCacheArchiveStatePending,
 		Ref:               evictedRef,
+		OriginalBodyBytes: int64(len(body)),
+		ExpiresAt:         expiresAt,
+	}, now.Unix()))
+	partialRef, _ := createLowCacheArchiveTestPackage(t, date, "0000000000000004", now.Add(-time.Minute), body)
+	require.NoError(t, writeLowCacheArchiveEvictedMarker(partialRef, expiresAt))
+	assert.Equal(t, LowCacheArchiveStateWriteFailed, ResolveLowCacheArchiveState(LowCacheArchiveInfo{
+		State:             LowCacheArchiveStatePending,
+		Ref:               partialRef,
 		OriginalBodyBytes: int64(len(body)),
 		ExpiresAt:         expiresAt,
 	}, now.Unix()))
