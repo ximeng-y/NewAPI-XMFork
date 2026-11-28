@@ -44,6 +44,7 @@ const stateVariants: Record<LowCacheArchiveState, StatusBadgeProps['variant']> =
     pending: 'blue',
     not_saved: 'grey',
     expired: 'orange',
+    evicted: 'orange',
     write_failed: 'red',
   }
 

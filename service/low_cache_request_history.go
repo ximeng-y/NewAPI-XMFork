@@ -1081,15 +1081,12 @@ func snapshotLowCacheRecentItem(item *lowCacheRecentItem) lowCacheRecentSnapshot
 	return snapshot
 }
 
-// lowCacheRecentCopyFile 把一份近期 gzip 快照原样复制到诊断包，空间不足时
-// 整份跳过，不写出半截正文。
-func lowCacheRecentCopyFile(srcPath, dstPath string, remaining *int64) (int64, error) {
+// lowCacheRecentCopyFile 把一份近期 gzip 快照原样复制到诊断包。正式包不占用
+// 近期缓冲的字节预算，复制失败时删除自己的半成品。
+func lowCacheRecentCopyFile(srcPath, dstPath string) (int64, error) {
 	stat, err := os.Stat(srcPath)
 	if err != nil || !stat.Mode().IsRegular() {
 		return 0, os.ErrNotExist
-	}
-	if stat.Size() > *remaining {
-		return 0, errLowCacheArchiveCapacity
 	}
 	src, err := os.Open(srcPath)
 	if err != nil {
@@ -1100,8 +1097,7 @@ func lowCacheRecentCopyFile(srcPath, dstPath string, remaining *int64) (int64, e
 	if err != nil {
 		return 0, err
 	}
-	capped := &cappedWriter{w: dst, remaining: *remaining}
-	written, copyErr := io.Copy(capped, src)
+	written, copyErr := io.Copy(dst, src)
 	closeErr := dst.Close()
 	if copyErr != nil {
 		_ = os.Remove(dstPath)
@@ -1113,8 +1109,7 @@ func lowCacheRecentCopyFile(srcPath, dstPath string, remaining *int64) (int64, e
 	}
 	if written != stat.Size() {
 		_ = os.Remove(dstPath)
-		return 0, errLowCacheArchiveCapacity
+		return 0, io.ErrUnexpectedEOF
 	}
-	*remaining -= written
 	return written, nil
 }

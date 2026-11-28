@@ -45,6 +45,7 @@ export type LowCacheArchiveState =
   | 'pending'
   | 'saved'
   | 'expired'
+  | 'evicted'
   | 'write_failed'
 
 export interface LowCacheArchiveInfo {

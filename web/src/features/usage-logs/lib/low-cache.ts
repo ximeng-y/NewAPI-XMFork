@@ -47,6 +47,8 @@ export function lowCacheArchiveStateLabelKey(
       return 'Pending write'
     case 'expired':
       return 'Expired'
+    case 'evicted':
+      return 'Reclaimed for capacity'
     case 'write_failed':
       return 'Write failed'
     default:
@@ -60,6 +62,9 @@ export function lowCacheArchiveStateDescriptionKey(
 ): string {
   if (state === 'expired') {
     return 'This request body sample has expired and can no longer be read'
+  }
+  if (state === 'evicted') {
+    return 'This request body sample was reclaimed to free storage capacity'
   }
   if (state === 'pending') {
     return 'The request body sample is still being written'
