@@ -444,6 +444,9 @@ func TestResolveLowCacheArchiveStateDistinguishesReclaimedFromMissing(t *testing
 	}, now.Unix()))
 	partialRef, _ := createLowCacheArchiveTestPackage(t, date, "0000000000000004", now.Add(-time.Minute), body)
 	require.NoError(t, writeLowCacheArchiveEvictedMarker(partialRef, expiresAt))
+	partialDir, ok := lowCacheArchiveFinalDir(partialRef)
+	require.True(t, ok)
+	require.NoError(t, os.Remove(filepath.Join(partialDir, lowCacheArchiveMetaFileName)))
 	assert.Equal(t, LowCacheArchiveStateWriteFailed, ResolveLowCacheArchiveState(LowCacheArchiveInfo{
 		State:             LowCacheArchiveStatePending,
 		Ref:               partialRef,
