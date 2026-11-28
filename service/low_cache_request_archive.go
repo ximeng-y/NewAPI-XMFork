@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,9 +36,12 @@ const (
 	lowCacheArchiveMetaVersionV2    = 2
 	lowCacheArchiveMaxQueuedJobs    = 4
 	lowCacheArchiveCleanupPeriod    = time.Hour
+	lowCacheArchiveCurrentDayBatch  = 5
 	lowCacheArchiveShutdownGrace    = 5 * time.Second
 	lowCacheArchiveCurrentItemID    = "current"
 	lowCacheArchiveHistoryDirFormat = "previous-%d"
+	lowCacheArchiveEvictedDirName   = ".evicted"
+	lowCacheArchiveEvictedFileExt   = ".json"
 )
 
 // v2 诊断包中正文来源名称。
@@ -82,6 +86,7 @@ const (
 	LowCacheArchiveStatePending     LowCacheArchiveState = "pending"
 	LowCacheArchiveStateSaved       LowCacheArchiveState = "saved"
 	LowCacheArchiveStateExpired     LowCacheArchiveState = "expired"
+	LowCacheArchiveStateEvicted     LowCacheArchiveState = "evicted"
 	LowCacheArchiveStateWriteFailed LowCacheArchiveState = "write_failed"
 )
 
@@ -191,6 +196,34 @@ type lowCacheArchiveMeta struct {
 	History          []lowCacheArchiveRequestMeta `json:"history,omitempty"`
 }
 
+type lowCacheArchiveEvictedMarker struct {
+	Ref       string `json:"ref"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+}
+
+type lowCacheArchiveCleanupPackage struct {
+	ref             string
+	path            string
+	size            int64
+	createdAt       int64
+	expiresAt       int64
+	savedAt         time.Time
+	readable        bool
+	evictionPending bool
+}
+
+type lowCacheArchiveInventory struct {
+	all                map[string][]lowCacheArchiveCleanupPackage
+	capacityCandidates map[string][]lowCacheArchiveCleanupPackage
+	totalBytes         int64
+}
+
+type lowCacheArchiveRemoval struct {
+	freed           int64
+	fullyRemoved    bool
+	needsCorrection bool
+}
+
 type lowCacheArchiveJob struct {
 	ref           string
 	finalDir      string
@@ -210,6 +243,7 @@ var (
 	lowCacheArchivePending    sync.Map // ref -> struct{}，只包含排队与写入中的任务
 	lowCacheArchiveUsedBytes  atomic.Int64
 	lowCacheArchiveCapacityMu sync.Mutex
+	lowCacheArchiveWake       chan struct{}
 	lowCacheArchiveStop       chan struct{}
 	lowCacheArchiveStopOnce   sync.Once
 	lowCacheArchiveWG         sync.WaitGroup
@@ -258,6 +292,7 @@ func newLowCacheArchiveRef(now time.Time) (string, error) {
 func StartLowCacheArchive() {
 	lowCacheArchiveStartOnce.Do(func() {
 		lowCacheArchiveQueue = make(chan *lowCacheArchiveJob, lowCacheArchiveMaxQueuedJobs)
+		lowCacheArchiveWake = make(chan struct{}, 1)
 		lowCacheArchiveStop = make(chan struct{})
 
 		removeLowCacheArchiveTempDirs()
@@ -362,13 +397,15 @@ func lowCacheArchiveCleanupLoop() {
 		select {
 		case <-lowCacheArchiveStop:
 			return
+		case <-lowCacheArchiveWake:
+			cleanupLowCacheArchives()
 		case <-ticker.C:
 			cleanupLowCacheArchives()
 		}
 	}
 }
 
-// cappedWriter 把写入限制在剩余容量内，超出时立即失败，避免先写出超限大文件。
+// cappedWriter 把近期缓冲的写入限制在剩余预算内，超出时立即失败。
 type cappedWriter struct {
 	w         io.Writer
 	remaining int64
@@ -385,7 +422,8 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// lowCacheArchiveWrite 在当前容量上限下发布一个样本。任何失败都不会留下可读的半成品。
+// lowCacheArchiveWrite 完整发布一个样本，再按发布后的实际占用唤醒容量回收。
+// 任何失败都不会留下可读的半成品。
 func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 	defer closeLowCacheArchiveJob(job)
 
@@ -402,12 +440,6 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 	}
 	job.refreshMetaFromCapture()
 
-	metaBytes, err := common.Marshal(job.meta)
-	if err != nil {
-		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
-		return
-	}
-
 	lowCacheArchiveCapacityMu.Lock()
 	defer lowCacheArchiveCapacityMu.Unlock()
 
@@ -423,17 +455,7 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		return
 	}
 
-	// 写入时使用当前容量上限，而不是排队时的旧上限
-	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
-	metaReserve := int64(len(metaBytes))
-	remaining := limit - lowCacheArchiveUsedBytes.Load() - metaReserve
-	if remaining <= 0 {
-		_ = bodyFile.Close()
-		failLowCacheArchiveWrite(job, "")
-		return
-	}
-	capped := &cappedWriter{w: bodyFile, remaining: remaining}
-	gzWriter := gzip.NewWriter(capped)
+	gzWriter := gzip.NewWriter(bodyFile)
 	written, copyErr := io.Copy(gzWriter, job.body)
 	closeErr := gzWriter.Close()
 	fileErr := bodyFile.Close()
@@ -455,7 +477,12 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		return
 	}
 
-	gzipBytes := capped.written
+	bodyInfo, err := os.Stat(bodyPath)
+	if err != nil {
+		failLowCacheArchiveWrite(job, common.LogText("low cache archive body stat failed: %v", err))
+		return
+	}
+	gzipBytes := bodyInfo.Size()
 	job.meta.GzipBodyBytes = gzipBytes
 	if job.meta.Current != nil {
 		// 本次客户端正文由 job.body 直接写入，写入成功即可读
@@ -464,35 +491,28 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		job.meta.Current.Client.GzipBytes = gzipBytes
 		job.meta.Current.Client.OriginalBytes = written
 	}
-	remaining = capped.remaining
 
 	// 本次上游正文：来源复制失败只影响该来源
 	if job.meta.Current != nil && job.capture != nil {
-		job.writeCapturedSource(job.capture.Current, LowCacheArchiveSourceUpstream, filepath.Join(job.tempDir, lowCacheArchiveUpstreamFileName), &remaining, &job.meta.Current.Upstream)
+		job.writeCapturedSource(job.capture.Current, LowCacheArchiveSourceUpstream, filepath.Join(job.tempDir, lowCacheArchiveUpstreamFileName), &job.meta.Current.Upstream)
 	}
 
-	// 历史项：优先上游来源，其次客户端来源；空间不足时整份跳过
+	// 历史项：优先上游来源，其次客户端来源；单个来源失败不影响其他来源
 	for index, candidate := range job.capture.candidatesOrNil() {
 		target := filepath.Join(job.tempDir, fmt.Sprintf(lowCacheArchiveHistoryDirFormat, index+1))
 		if err := os.MkdirAll(target, 0o700); err != nil {
 			continue
 		}
 		meta := &job.meta.History[index]
-		job.writeCapturedSource(candidate, LowCacheArchiveSourceUpstream, filepath.Join(target, "upstream.json.gz"), &remaining, &meta.Upstream)
-		job.writeCapturedSource(candidate, LowCacheArchiveSourceClient, filepath.Join(target, "request.json.gz"), &remaining, &meta.Client)
+		job.writeCapturedSource(candidate, LowCacheArchiveSourceUpstream, filepath.Join(target, "upstream.json.gz"), &meta.Upstream)
+		job.writeCapturedSource(candidate, LowCacheArchiveSourceClient, filepath.Join(target, "request.json.gz"), &meta.Client)
 	}
 
 	lowCacheArchiveUpdateHistorySummary(&job.meta)
 
-	metaBytes, err = common.Marshal(job.meta)
+	metaBytes, err := common.Marshal(job.meta)
 	if err != nil {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive meta marshal failed: %v", err))
-		return
-	}
-	// 428 行的 remaining 已预留下初始 meta 的空间；最终 meta 只需在
-	// 预留与剩余之和内放下，避免把元数据空间重复扣除一遍
-	if int64(len(metaBytes)) > remaining+metaReserve {
-		failLowCacheArchiveWrite(job, "")
 		return
 	}
 	if err := os.WriteFile(filepath.Join(job.tempDir, lowCacheArchiveMetaFileName), metaBytes, 0o600); err != nil {
@@ -510,7 +530,16 @@ func lowCacheArchiveWrite(job *lowCacheArchiveJob) {
 		failLowCacheArchiveWrite(job, common.LogText("low cache archive publish failed: %v", err))
 		return
 	}
-	lowCacheArchiveUsedBytes.Add(gzipBytes + int64(len(metaBytes)) + job.extraBytes)
+	packageBytes := gzipBytes + int64(len(metaBytes)) + job.extraBytes
+	used := lowCacheArchiveUsedBytes.Add(packageBytes)
+	if used <= operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes() {
+		return
+	}
+	// 容量为 1 的信号合并并发通知；实际回收由既有单 cleaner 扫描磁盘完成。
+	select {
+	case lowCacheArchiveWake <- struct{}{}:
+	default:
+	}
 }
 
 // candidatesOrNil 返回冻结的历史候选，没有候选时为空切片。
@@ -523,7 +552,7 @@ func (capture *lowCacheRecentArchiveCapture) candidatesOrNil() []*lowCacheRecent
 
 // writeCapturedSource 原样复制一个近期来源的 gzip 快照到诊断包。任何失败都
 // 只更新该来源状态，删除半成品，不影响其他来源。
-func (job *lowCacheArchiveJob) writeCapturedSource(item *lowCacheRecentItem, source, dstPath string, remaining *int64, meta *lowCacheArchiveSourceMeta) {
+func (job *lowCacheArchiveJob) writeCapturedSource(item *lowCacheRecentItem, source, dstPath string, meta *lowCacheArchiveSourceMeta) {
 	if item == nil {
 		return
 	}
@@ -549,16 +578,11 @@ func (job *lowCacheArchiveJob) writeCapturedSource(item *lowCacheRecentItem, sou
 		meta.Reason = captured.Reason
 		return
 	}
-	written, err := lowCacheRecentCopyFile(srcPath, dstPath, remaining)
+	written, err := lowCacheRecentCopyFile(srcPath, dstPath)
 	if err != nil {
 		_ = os.Remove(dstPath)
-		if errors.Is(err, errLowCacheArchiveCapacity) {
-			meta.State = LowCacheArchiveSourceStateCapacityFull
-			meta.Reason = "capacity_full"
-		} else {
-			meta.State = LowCacheArchiveSourceStateWriteFailed
-			meta.Reason = "write_failed"
-		}
+		meta.State = LowCacheArchiveSourceStateWriteFailed
+		meta.Reason = "write_failed"
 		return
 	}
 	meta.State = LowCacheArchiveSourceStateSaved
@@ -918,16 +942,6 @@ func AttachLowCacheDiagnosis(c *gin.Context, relayInfo *relaycommon.RelayInfo) (
 		ExpiresAt:         expiresAt,
 	}
 
-	// 容量已满时直接记录原因，不再排队，避免日志里留下等待写入的假象
-	if limit := settings.LowCacheArchiveMaxStorageBytes(); lowCacheArchiveUsedBytes.Load() >= limit {
-		closeLowCacheArchiveJob(job)
-		info.Archive.State = LowCacheArchiveStateNotSaved
-		info.Archive.Reason = LowCacheArchiveReasonCapacityFull
-		info.Archive.Ref = ""
-		info.Archive.OriginalBodyBytes = 0
-		return info, true
-	}
-
 	if !enqueueLowCacheArchive(job) {
 		info.Archive.State = LowCacheArchiveStateNotSaved
 		info.Archive.Reason = LowCacheArchiveReasonQueueFull
@@ -1027,29 +1041,138 @@ func enqueueLowCacheArchive(job *lowCacheArchiveJob) bool {
 	}
 }
 
-// lowCacheArchiveCurrentUsage 扫描专属目录，得到当前实际落盘字节。
+// lowCacheArchiveCurrentUsage 只统计合法 ref 下的实际落盘字节；回收凭据、
+// 临时目录和其它归档不属于正式样本配额。
 func lowCacheArchiveCurrentUsage() int64 {
+	return scanLowCacheArchivePackages().totalBytes
+}
+
+// scanLowCacheArchivePackages 一次扫描合法 ref，分别返回全部实际占用目录和
+// 可回收容量候选。元数据或正文损坏的目录仍计入占用并保留到期清理机会；
+// 已写入回收凭据的残留继续作为容量候选，等待完成删除。
+func scanLowCacheArchivePackages() lowCacheArchiveInventory {
+	inventory := lowCacheArchiveInventory{
+		all:                make(map[string][]lowCacheArchiveCleanupPackage),
+		capacityCandidates: make(map[string][]lowCacheArchiveCleanupPackage),
+	}
 	root := lowCacheArchiveRootDir()
-	var total int64
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	dateEntries, err := os.ReadDir(root)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			common.SysError(common.LogText("failed to read low cache archive root: %v", err))
+		}
+		return inventory
+	}
+
+	retention := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveRetentionSeconds()
+	for _, dateEntry := range dateEntries {
+		if !dateEntry.IsDir() {
+			continue
+		}
+		dateName := dateEntry.Name()
+		date, err := time.Parse("2006-01-02", dateName)
+		if err != nil || date.Format("2006-01-02") != dateName {
+			continue
+		}
+		dateDir := filepath.Join(root, dateName)
+		sampleEntries, err := os.ReadDir(dateDir)
 		if err != nil {
-			return nil
+			continue
+		}
+		for _, sampleEntry := range sampleEntries {
+			if !sampleEntry.IsDir() {
+				continue
+			}
+			ref := dateName + "/" + sampleEntry.Name()
+			if !lowCacheArchiveRefPattern.MatchString(ref) {
+				continue
+			}
+			sampleDir, ok := lowCacheArchiveFinalDir(ref)
+			if !ok {
+				continue
+			}
+			sampleInfo, err := sampleEntry.Info()
+			if err != nil {
+				continue
+			}
+			size, sizeErr := lowCacheArchivePathSize(sampleDir)
+			if sizeErr != nil {
+				common.SysError(common.LogText("failed to measure low cache archive %s: %v", ref, sizeErr))
+			}
+			item := lowCacheArchiveCleanupPackage{
+				ref:       ref,
+				path:      sampleDir,
+				size:      size,
+				expiresAt: sampleInfo.ModTime().Unix() + retention,
+				savedAt:   sampleInfo.ModTime(),
+			}
+			if marker, markerOK := readLowCacheArchiveEvictedMarker(ref); markerOK {
+				item.evictionPending = true
+				if marker.ExpiresAt > 0 {
+					item.expiresAt = marker.ExpiresAt
+				}
+			}
+			metaPath := filepath.Join(sampleDir, lowCacheArchiveMetaFileName)
+			metaBytes, err := os.ReadFile(metaPath)
+			if err == nil {
+				var meta lowCacheArchiveMeta
+				if common.Unmarshal(metaBytes, &meta) == nil {
+					item.createdAt = meta.CreatedAt
+					if meta.ExpiresAt > 0 {
+						item.expiresAt = meta.ExpiresAt
+					}
+					if meta.OriginalBodyBytes > 0 {
+						bodyInfo, bodyErr := os.Stat(filepath.Join(sampleDir, lowCacheArchiveBodyFileName))
+						if bodyErr == nil && bodyInfo.Mode().IsRegular() && meta.GzipBodyBytes > 0 && bodyInfo.Size() == meta.GzipBodyBytes {
+							if metaInfo, metaErr := os.Stat(metaPath); metaErr == nil {
+								item.savedAt = metaInfo.ModTime()
+							}
+							item.readable = true
+						}
+					}
+				}
+			}
+			inventory.all[dateName] = append(inventory.all[dateName], item)
+			inventory.totalBytes += size
+			if item.readable || item.evictionPending {
+				inventory.capacityCandidates[dateName] = append(inventory.capacityCandidates[dateName], item)
+			}
+		}
+	}
+	for date := range inventory.capacityCandidates {
+		items := inventory.capacityCandidates[date]
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].createdAt != items[j].createdAt {
+				return items[i].createdAt < items[j].createdAt
+			}
+			if !items[i].savedAt.Equal(items[j].savedAt) {
+				return items[i].savedAt.Before(items[j].savedAt)
+			}
+			return items[i].ref < items[j].ref
+		})
+	}
+	return inventory
+}
+
+func lowCacheArchivePathSize(path string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(path, func(_ string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
 		if entry.IsDir() {
-			if path != root && strings.HasPrefix(entry.Name(), lowCacheArchiveTempDirName) {
-				return filepath.SkipDir
-			}
 			return nil
 		}
-		if info, infoErr := entry.Info(); infoErr == nil {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
 			total += info.Size()
 		}
 		return nil
 	})
-	if err != nil && !os.IsNotExist(err) {
-		common.SysError(common.LogText("failed to scan low cache archive usage: %v", err))
-	}
-	return total
+	return total, err
 }
 
 // removeLowCacheArchiveTempDirs 清理上次进程遗留的半成品，不触碰最终目录。
@@ -1057,58 +1180,371 @@ func removeLowCacheArchiveTempDirs() {
 	_ = os.RemoveAll(lowCacheArchiveTempRoot())
 }
 
-// cleanupLowCacheArchives 删除已到期样本并按实际磁盘占用校正计数；不会碰到旧失败存档。
+// cleanupLowCacheArchives 重读最新上限与实际占用，再清理过期样本和超额样本。
 func cleanupLowCacheArchives() {
 	lowCacheArchiveCapacityMu.Lock()
 	defer lowCacheArchiveCapacityMu.Unlock()
 
-	root := lowCacheArchiveRootDir()
+	// 配置和时间必须在拿到容量锁后读取，避免等待 writer 期间使用过期快照。
+	limit := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveMaxStorageBytes()
+	cleanupLowCacheArchivesLocked(time.Now(), limit)
+}
+
+func cleanupLowCacheArchivesAt(now time.Time, limit int64) {
+	lowCacheArchiveCapacityMu.Lock()
+	defer lowCacheArchiveCapacityMu.Unlock()
+	cleanupLowCacheArchivesLocked(now, limit)
+}
+
+func cleanupLowCacheArchivesLocked(now time.Time, limit int64) {
 	removeLowCacheArchiveTempDirs()
+	cleanupLowCacheArchiveEvictedMarkers(now)
+
+	inventory := scanLowCacheArchivePackages()
+	currentDate := now.UTC().Format("2006-01-02")
+	nowUnix := now.Unix()
+	removed := make(map[string]bool)
+	attempted := make(map[string]bool)
+
+	// 正常路径只使用这一份扫描结果；删除量按实际释放字节递减。
+	for _, items := range inventory.all {
+		for _, item := range items {
+			if item.expiresAt <= 0 || nowUnix < item.expiresAt {
+				continue
+			}
+			attempted[item.ref] = true
+			removal := removeLowCacheArchivePackage(item, false)
+			inventory.totalBytes = max(inventory.totalBytes-removal.freed, 0)
+			if removal.fullyRemoved {
+				removed[item.ref] = true
+			}
+			if removal.needsCorrection {
+				inventory = scanLowCacheArchivePackages()
+				lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+				return
+			}
+		}
+	}
+	lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+
+	dates := make([]string, 0, len(inventory.all))
+	for date := range inventory.all {
+		dates = append(dates, date)
+	}
+	sort.Strings(dates)
+
+	// 已有回收凭据但尚未删完的残留优先续收，即使当前占用已低于上限。
+	for _, date := range dates {
+		if date >= currentDate {
+			continue
+		}
+		hasPending := false
+		for _, item := range inventory.capacityCandidates[date] {
+			if item.evictionPending && !removed[item.ref] && !attempted[item.ref] {
+				hasPending = true
+				break
+			}
+		}
+		if !hasPending {
+			continue
+		}
+		pending := make([]lowCacheArchiveCleanupPackage, 0)
+		for _, item := range inventory.capacityCandidates[date] {
+			if !removed[item.ref] && !attempted[item.ref] {
+				pending = append(pending, item)
+			}
+		}
+		failed := false
+		for _, item := range pending {
+			attempted[item.ref] = true
+			removal := removeLowCacheArchivePackage(item, true)
+			inventory.totalBytes = max(inventory.totalBytes-removal.freed, 0)
+			if removal.fullyRemoved {
+				removed[item.ref] = true
+			} else {
+				failed = true
+			}
+			if removal.needsCorrection {
+				inventory = scanLowCacheArchivePackages()
+				lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+				return
+			}
+		}
+		lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+		if failed {
+			return
+		}
+		for _, item := range inventory.all[date] {
+			if !removed[item.ref] {
+				return
+			}
+		}
+	}
+
+	currentPending := make([]lowCacheArchiveCleanupPackage, 0)
+	for _, item := range inventory.capacityCandidates[currentDate] {
+		if item.evictionPending && !removed[item.ref] && !attempted[item.ref] {
+			currentPending = append(currentPending, item)
+		}
+	}
+	for start := 0; start < len(currentPending); start += lowCacheArchiveCurrentDayBatch {
+		end := min(start+lowCacheArchiveCurrentDayBatch, len(currentPending))
+		failed := false
+		for _, item := range currentPending[start:end] {
+			attempted[item.ref] = true
+			removal := removeLowCacheArchivePackage(item, true)
+			inventory.totalBytes = max(inventory.totalBytes-removal.freed, 0)
+			if removal.fullyRemoved {
+				removed[item.ref] = true
+			} else {
+				failed = true
+			}
+			if removal.needsCorrection {
+				inventory = scanLowCacheArchivePackages()
+				lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+				return
+			}
+		}
+		lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+		if failed {
+			return
+		}
+	}
+
+	if inventory.totalBytes <= limit {
+		return
+	}
+
+	// 旧日整日是不可拆的回收单位。最早旧日只要仍有残留，本轮立即结束，
+	// 不继续删除更新日期或当天样本。
+	for _, date := range dates {
+		if date >= currentDate || inventory.totalBytes <= limit {
+			break
+		}
+		candidates := make([]lowCacheArchiveCleanupPackage, 0)
+		for _, item := range inventory.capacityCandidates[date] {
+			if !removed[item.ref] && !attempted[item.ref] {
+				candidates = append(candidates, item)
+			}
+		}
+		for _, item := range candidates {
+			attempted[item.ref] = true
+			removal := removeLowCacheArchivePackage(item, true)
+			inventory.totalBytes = max(inventory.totalBytes-removal.freed, 0)
+			if removal.fullyRemoved {
+				removed[item.ref] = true
+			}
+			if removal.needsCorrection {
+				inventory = scanLowCacheArchivePackages()
+				lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+				return
+			}
+		}
+		_ = os.Remove(filepath.Join(lowCacheArchiveRootDir(), date))
+		lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+		for _, item := range inventory.all[date] {
+			if removed[item.ref] {
+				continue
+			}
+			return
+		}
+	}
+
+	// 仅剩当天时按真实保存时间分批回收；每批必须完整处理后才重新判断。
+	currentItems := make([]lowCacheArchiveCleanupPackage, 0)
+	for _, item := range inventory.capacityCandidates[currentDate] {
+		if !removed[item.ref] && !attempted[item.ref] {
+			currentItems = append(currentItems, item)
+		}
+	}
+	for start := 0; start < len(currentItems) && inventory.totalBytes > limit; start += lowCacheArchiveCurrentDayBatch {
+		end := min(start+lowCacheArchiveCurrentDayBatch, len(currentItems))
+		failed := false
+		for _, item := range currentItems[start:end] {
+			attempted[item.ref] = true
+			removal := removeLowCacheArchivePackage(item, true)
+			inventory.totalBytes = max(inventory.totalBytes-removal.freed, 0)
+			if removal.fullyRemoved {
+				removed[item.ref] = true
+			} else {
+				failed = true
+			}
+			if removal.needsCorrection {
+				inventory = scanLowCacheArchivePackages()
+				lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+				return
+			}
+		}
+		lowCacheArchiveUsedBytes.Store(inventory.totalBytes)
+		if failed {
+			return
+		}
+	}
+}
+
+// removeLowCacheArchivePackage 仅在回收凭据已落盘后执行容量删除；返回实际
+// 释放字节和是否完整移除，异常测量则要求调用方重新校正占用。
+func removeLowCacheArchivePackage(item lowCacheArchiveCleanupPackage, markEvicted bool) lowCacheArchiveRemoval {
+	if markEvicted && !item.evictionPending {
+		if !item.readable {
+			return lowCacheArchiveRemoval{}
+		}
+		if err := writeLowCacheArchiveEvictedMarker(item.ref, item.expiresAt); err != nil {
+			common.SysError(common.LogText("failed to record low cache archive eviction for %s: %v", item.ref, err))
+			return lowCacheArchiveRemoval{}
+		}
+	}
+
+	removeErr := os.RemoveAll(item.path)
+	remaining, sizeErr := lowCacheArchivePathSize(item.path)
+	needsCorrection := false
+	if errors.Is(sizeErr, os.ErrNotExist) {
+		remaining = 0
+		sizeErr = nil
+	}
+	if sizeErr != nil {
+		common.SysError(common.LogText("failed to measure remaining low cache archive %s: %v", item.ref, sizeErr))
+		remaining = item.size
+		needsCorrection = true
+	}
+	_, statErr := os.Stat(item.path)
+	fullyRemoved := errors.Is(statErr, os.ErrNotExist)
+	if statErr != nil && !fullyRemoved {
+		needsCorrection = true
+	}
+	if removeErr != nil {
+		common.SysError(common.LogText("failed to reclaim low cache archive %s: %v", item.ref, removeErr))
+	}
+	return lowCacheArchiveRemoval{
+		freed:           max(item.size-remaining, 0),
+		fullyRemoved:    fullyRemoved,
+		needsCorrection: needsCorrection,
+	}
+}
+
+func lowCacheArchiveEvictedMarkerPath(ref string) (string, bool) {
+	if !lowCacheArchiveRefPattern.MatchString(ref) {
+		return "", false
+	}
+	parts := strings.SplitN(ref, "/", 2)
+	if len(parts) != 2 {
+		return "", false
+	}
+	return filepath.Join(
+		lowCacheArchiveRootDir(),
+		lowCacheArchiveEvictedDirName,
+		parts[0],
+		parts[1]+lowCacheArchiveEvictedFileExt,
+	), true
+}
+
+func writeLowCacheArchiveEvictedMarker(ref string, expiresAt int64) error {
+	path, ok := lowCacheArchiveEvictedMarkerPath(ref)
+	if !ok {
+		return errors.New("invalid low cache archive ref")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := common.Marshal(lowCacheArchiveEvictedMarker{
+		Ref:       ref,
+		ExpiresAt: expiresAt,
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func readLowCacheArchiveEvictedMarker(ref string) (lowCacheArchiveEvictedMarker, bool) {
+	path, ok := lowCacheArchiveEvictedMarkerPath(ref)
+	if !ok {
+		return lowCacheArchiveEvictedMarker{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return lowCacheArchiveEvictedMarker{}, false
+	}
+	var marker lowCacheArchiveEvictedMarker
+	if common.Unmarshal(data, &marker) != nil {
+		return lowCacheArchiveEvictedMarker{}, false
+	}
+	return marker, marker.Ref == ref
+}
+
+func hasLowCacheArchiveEvictedMarker(ref string) bool {
+	_, ok := readLowCacheArchiveEvictedMarker(ref)
+	return ok
+}
+
+// cleanupLowCacheArchiveEvictedMarkers 让回收凭据跟随对应样本的原 ExpiresAt
+// 过期；样本仍有残留时保留凭据以便继续回收，损坏或旧格式凭据按文件修改时间
+// 叠加配置保留期处理。
+func cleanupLowCacheArchiveEvictedMarkers(now time.Time) {
+	root := filepath.Join(lowCacheArchiveRootDir(), lowCacheArchiveEvictedDirName)
 	dateEntries, err := os.ReadDir(root)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			common.SysError(common.LogText("failed to read low cache archive root: %v", err))
+			common.SysError(common.LogText("failed to read low cache eviction directory: %v", err))
 		}
 		return
 	}
-	now := time.Now().Unix()
+	retention := operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveRetentionSeconds()
 	for _, dateEntry := range dateEntries {
-		if !dateEntry.IsDir() || dateEntry.Name() == lowCacheArchiveTempDirName {
+		if !dateEntry.IsDir() {
 			continue
 		}
-		dateDir := filepath.Join(root, dateEntry.Name())
-		sampleEntries, readErr := os.ReadDir(dateDir)
-		if readErr != nil {
+		dateName := dateEntry.Name()
+		date, err := time.Parse("2006-01-02", dateName)
+		if err != nil || date.Format("2006-01-02") != dateName {
 			continue
 		}
-		for _, sampleEntry := range sampleEntries {
-			if !sampleEntry.IsDir() {
+		dateDir := filepath.Join(root, dateName)
+		markerEntries, err := os.ReadDir(dateDir)
+		if err != nil {
+			continue
+		}
+		for _, markerEntry := range markerEntries {
+			if markerEntry.IsDir() || !strings.HasSuffix(markerEntry.Name(), lowCacheArchiveEvictedFileExt) {
 				continue
 			}
-			sampleDir := filepath.Join(dateDir, sampleEntry.Name())
-			if lowCacheArchiveExpired(sampleDir, now) {
-				if removeErr := os.RemoveAll(sampleDir); removeErr != nil {
-					common.SysError(common.LogText("failed to remove expired low cache archive %s: %v", sampleDir, removeErr))
+			sampleID := strings.TrimSuffix(markerEntry.Name(), lowCacheArchiveEvictedFileExt)
+			ref := dateName + "/" + sampleID
+			if !lowCacheArchiveRefPattern.MatchString(ref) {
+				continue
+			}
+			markerPath := filepath.Join(dateDir, markerEntry.Name())
+			expiresAt := int64(0)
+			if data, readErr := os.ReadFile(markerPath); readErr == nil {
+				var marker lowCacheArchiveEvictedMarker
+				if common.Unmarshal(data, &marker) == nil && marker.Ref == ref {
+					expiresAt = marker.ExpiresAt
+				}
+			}
+			if expiresAt <= 0 {
+				if info, statErr := markerEntry.Info(); statErr == nil {
+					expiresAt = info.ModTime().Unix() + retention
+				}
+			}
+			if expiresAt > 0 && now.Unix() >= expiresAt {
+				sampleDir, ok := lowCacheArchiveFinalDir(ref)
+				if !ok {
+					continue
+				}
+				if _, statErr := os.Stat(sampleDir); statErr == nil || !errors.Is(statErr, os.ErrNotExist) {
+					// 样本仍未完全删除时保留凭据，供后续继续回收。
+					continue
+				}
+				if removeErr := os.Remove(markerPath); removeErr != nil {
+					common.SysError(common.LogText("failed to remove expired low cache eviction marker %s: %v", ref, removeErr))
 				}
 			}
 		}
+		_ = os.Remove(dateDir)
 	}
-	lowCacheArchiveUsedBytes.Store(lowCacheArchiveCurrentUsage())
-}
-
-// lowCacheArchiveExpired 判断样本是否已到期。缺少 meta 时按目录修改时间推算。
-func lowCacheArchiveExpired(sampleDir string, now int64) bool {
-	metaBytes, err := os.ReadFile(filepath.Join(sampleDir, lowCacheArchiveMetaFileName))
-	if err == nil {
-		var meta lowCacheArchiveMeta
-		if common.Unmarshal(metaBytes, &meta) == nil && meta.ExpiresAt > 0 {
-			return now >= meta.ExpiresAt
-		}
-	}
-	if info, infoErr := os.Stat(sampleDir); infoErr == nil {
-		return now >= info.ModTime().Unix()+int64(operation_setting.GetLowCacheArchiveSnapshot().LowCacheArchiveRetentionSeconds())
-	}
-	return false
 }
 
 // ResolveLowCacheArchiveState 解析当前状态。过期优先于文件存在，且绝不返回写入中的半成品。
@@ -1127,6 +1563,15 @@ func ResolveLowCacheArchiveState(info LowCacheArchiveInfo, now int64) LowCacheAr
 	}
 	if hasLowCacheArchiveSample(info.Ref, info.OriginalBodyBytes) {
 		return LowCacheArchiveStateSaved
+	}
+	if hasLowCacheArchiveEvictedMarker(info.Ref) {
+		dir, ok := lowCacheArchiveFinalDir(info.Ref)
+		if !ok {
+			return LowCacheArchiveStateWriteFailed
+		}
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return LowCacheArchiveStateEvicted
+		}
 	}
 	return LowCacheArchiveStateWriteFailed
 }
