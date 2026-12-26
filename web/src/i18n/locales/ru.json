@@ -7539,6 +7539,15 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Cache statistics are unavailable. Refresh to try again.": "Статистика кэша недоступна. Обновите её, чтобы повторить попытку.",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "Удалить все привязки сессий из кэша? Каналы для последующих запросов будут выбраны заново.",
+    "Clear cache": "Очистить кэш",
+    "Clear cache for {{name}}": "Очистить кэш правила «{{name}}»",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "Удалить привязки сессий из кэша правила «{{name}}»? Каналы для последующих запросов будут выбраны заново.",
+    "Refresh cache statistics": "Обновить статистику",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "Обновление запрашивает актуальное число записей. После очистки кэша каналы для последующих запросов будут выбраны заново.",
+    "Save this rule before clearing its cache.": "Сохраните правило перед очисткой его кэша.",
+    "This rule shares its cache and cannot be cleared separately.": "Это правило использует общий кэш, который нельзя очистить отдельно."
   }
 }

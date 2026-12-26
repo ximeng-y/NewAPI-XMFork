@@ -7539,6 +7539,15 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Cache statistics are unavailable. Refresh to try again.": "Les statistiques du cache sont indisponibles. Actualisez pour réessayer.",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "Supprimer toutes les associations de session en cache ? Les requêtes suivantes sélectionneront à nouveau leurs canaux.",
+    "Clear cache": "Vider le cache",
+    "Clear cache for {{name}}": "Vider le cache de {{name}}",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "Supprimer les associations de session en cache pour « {{name}} » ? Les requêtes suivantes sélectionneront à nouveau leurs canaux.",
+    "Refresh cache statistics": "Actualiser les statistiques",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "L’actualisation met à jour les compteurs. Vider le cache entraîne une nouvelle sélection des canaux pour les requêtes suivantes.",
+    "Save this rule before clearing its cache.": "Enregistrez cette règle avant de vider son cache.",
+    "This rule shares its cache and cannot be cleared separately.": "Cette règle utilise un cache partagé qui ne peut pas être vidé séparément."
   }
 }

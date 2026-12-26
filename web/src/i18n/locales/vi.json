@@ -7539,6 +7539,15 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Cache statistics are unavailable. Refresh to try again.": "Thống kê bộ nhớ đệm hiện không khả dụng. Hãy làm mới để thử lại.",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "Xóa tất cả liên kết phiên trong bộ nhớ đệm? Các yêu cầu tiếp theo sẽ chọn lại kênh.",
+    "Clear cache": "Xóa bộ nhớ đệm",
+    "Clear cache for {{name}}": "Xóa bộ nhớ đệm của {{name}}",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "Xóa các liên kết phiên trong bộ nhớ đệm của “{{name}}”? Các yêu cầu tiếp theo sẽ chọn lại kênh.",
+    "Refresh cache statistics": "Làm mới thống kê",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "Làm mới sẽ cập nhật số mục. Sau khi xóa bộ nhớ đệm, các yêu cầu tiếp theo sẽ chọn lại kênh.",
+    "Save this rule before clearing its cache.": "Hãy lưu quy tắc này trước khi xóa bộ nhớ đệm của nó.",
+    "This rule shares its cache and cannot be cleared separately.": "Quy tắc này dùng chung bộ nhớ đệm nên không thể xóa riêng."
   }
 }
