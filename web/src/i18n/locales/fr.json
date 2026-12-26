@@ -7548,6 +7548,9 @@
     "Refresh cache statistics": "Actualiser les statistiques",
     "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "L’actualisation met à jour les compteurs. Vider le cache entraîne une nouvelle sélection des canaux pour les requêtes suivantes.",
     "Save this rule before clearing its cache.": "Enregistrez cette règle avant de vider son cache.",
-    "This rule shares its cache and cannot be cleared separately.": "Cette règle utilise un cache partagé qui ne peut pas être vidé séparément."
+    "This rule shares its cache and cannot be cleared separately.": "Cette règle utilise un cache partagé qui ne peut pas être vidé séparément.",
+    "Email verification for registration is disabled": "La vérification par e-mail est désactivée pour les inscriptions",
+    "If this email is available for registration, we will send a verification code.": "Si cette adresse peut être utilisée pour créer un compte, nous vous enverrons un code de vérification.",
+    "If this email is registered, we will send a password reset link.": "Si cette adresse est associée à un compte, nous vous enverrons un lien de réinitialisation du mot de passe."
   }
 }

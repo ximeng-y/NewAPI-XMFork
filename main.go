@@ -228,6 +228,8 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
 	}
 	// 请求停止后再停止接受留样任务，按同一停机预算处理队列
 	service.ShutdownLowCacheArchive()

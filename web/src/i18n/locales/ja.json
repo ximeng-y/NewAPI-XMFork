@@ -7548,6 +7548,9 @@
     "Refresh cache statistics": "統計を更新",
     "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "統計の更新で件数を再取得します。キャッシュを削除すると、以降のリクエストでチャネルが再選択されます。",
     "Save this rule before clearing its cache.": "キャッシュを削除する前に、このルールを保存してください。",
-    "This rule shares its cache and cannot be cleared separately.": "このルールはキャッシュを共有しているため、個別に削除できません。"
+    "This rule shares its cache and cannot be cleared separately.": "このルールはキャッシュを共有しているため、個別に削除できません。",
+    "Email verification for registration is disabled": "登録時のメール認証は無効です",
+    "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
+    "If this email is registered, we will send a password reset link.": "このメールアドレスが登録されている場合は、パスワード再設定用のリンクをお送りします。"
   }
 }

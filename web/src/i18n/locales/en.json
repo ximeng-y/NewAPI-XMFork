@@ -7548,6 +7548,9 @@
     "Refresh cache statistics": "Refresh cache statistics",
     "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.",
     "Save this rule before clearing its cache.": "Save this rule before clearing its cache.",
-    "This rule shares its cache and cannot be cleared separately.": "This rule shares its cache and cannot be cleared separately."
+    "This rule shares its cache and cannot be cleared separately.": "This rule shares its cache and cannot be cleared separately.",
+    "Email verification for registration is disabled": "Email verification for registration is disabled",
+    "If this email is available for registration, we will send a verification code.": "If this email is available for registration, we will send a verification code.",
+    "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link."
   }
 }

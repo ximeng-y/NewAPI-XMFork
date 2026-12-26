@@ -7548,6 +7548,9 @@
     "Refresh cache statistics": "Обновить статистику",
     "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "Обновление запрашивает актуальное число записей. После очистки кэша каналы для последующих запросов будут выбраны заново.",
     "Save this rule before clearing its cache.": "Сохраните правило перед очисткой его кэша.",
-    "This rule shares its cache and cannot be cleared separately.": "Это правило использует общий кэш, который нельзя очистить отдельно."
+    "This rule shares its cache and cannot be cleared separately.": "Это правило использует общий кэш, который нельзя очистить отдельно.",
+    "Email verification for registration is disabled": "Подтверждение электронной почты при регистрации отключено",
+    "If this email is available for registration, we will send a verification code.": "Если этот адрес доступен для регистрации, мы отправим на него код подтверждения.",
+    "If this email is registered, we will send a password reset link.": "Если этот адрес зарегистрирован, мы отправим на него ссылку для сброса пароля."
   }
 }

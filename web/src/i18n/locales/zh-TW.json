@@ -7548,6 +7548,9 @@
     "Refresh cache statistics": "重新整理統計",
     "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "重新整理統計會更新項目數量。清空快取後，後續請求將重新選擇通道。",
     "Save this rule before clearing its cache.": "請先儲存此規則，再清空其快取。",
-    "This rule shares its cache and cannot be cleared separately.": "此規則使用共用快取，無法單獨清空。"
+    "This rule shares its cache and cannot be cleared separately.": "此規則使用共用快取，無法單獨清空。",
+    "Email verification for registration is disabled": "註冊時的電子郵件驗證已關閉",
+    "If this email is available for registration, we will send a verification code.": "若此電子郵件地址可用於註冊，我們會寄送驗證碼。",
+    "If this email is registered, we will send a password reset link.": "若此電子郵件地址已註冊，我們會寄送密碼重設連結。"
   }
 }
