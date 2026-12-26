@@ -7539,6 +7539,18 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Cache statistics are unavailable. Refresh to try again.": "快取統計暫時無法使用，請重新整理後再試。",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "確定清空所有快取的工作階段綁定？後續請求將重新選擇通道。",
+    "Clear cache": "清空快取",
+    "Clear cache for {{name}}": "清空「{{name}}」的快取",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "確定清空「{{name}}」快取的工作階段綁定？後續請求將重新選擇通道。",
+    "Refresh cache statistics": "重新整理統計",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "重新整理統計會更新項目數量。清空快取後，後續請求將重新選擇通道。",
+    "Save this rule before clearing its cache.": "請先儲存此規則，再清空其快取。",
+    "This rule shares its cache and cannot be cleared separately.": "此規則使用共用快取，無法單獨清空。",
+    "Email verification for registration is disabled": "註冊時的電子郵件驗證已關閉",
+    "If this email is available for registration, we will send a verification code.": "若此電子郵件地址可用於註冊，我們會寄送驗證碼。",
+    "If this email is registered, we will send a password reset link.": "若此電子郵件地址已註冊，我們會寄送密碼重設連結。"
   }
 }

@@ -7539,6 +7539,18 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Cache statistics are unavailable. Refresh to try again.": "キャッシュ統計を取得できません。更新して再試行してください。",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "キャッシュされたセッションの紐付けをすべて削除しますか？以降のリクエストでチャネルが再選択されます。",
+    "Clear cache": "キャッシュを削除",
+    "Clear cache for {{name}}": "「{{name}}」のキャッシュを削除",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "「{{name}}」のキャッシュされたセッションの紐付けを削除しますか？以降のリクエストでチャネルが再選択されます。",
+    "Refresh cache statistics": "統計を更新",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "統計の更新で件数を再取得します。キャッシュを削除すると、以降のリクエストでチャネルが再選択されます。",
+    "Save this rule before clearing its cache.": "キャッシュを削除する前に、このルールを保存してください。",
+    "This rule shares its cache and cannot be cleared separately.": "このルールはキャッシュを共有しているため、個別に削除できません。",
+    "Email verification for registration is disabled": "登録時のメール認証は無効です",
+    "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
+    "If this email is registered, we will send a password reset link.": "このメールアドレスが登録されている場合は、パスワード再設定用のリンクをお送りします。"
   }
 }

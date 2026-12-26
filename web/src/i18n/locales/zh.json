@@ -7539,6 +7539,18 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Cache statistics are unavailable. Refresh to try again.": "缓存统计暂不可用，请刷新重试。",
+    "Clear all cached session bindings? Subsequent requests will select channels again.": "确定清空所有缓存的会话绑定？后续请求将重新选择渠道。",
+    "Clear cache": "清空缓存",
+    "Clear cache for {{name}}": "清空“{{name}}”的缓存",
+    "Clear cached session bindings for \"{{name}}\"? Subsequent requests will select channels again.": "确定清空“{{name}}”缓存的会话绑定？后续请求将重新选择渠道。",
+    "Refresh cache statistics": "刷新统计",
+    "Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.": "刷新统计会更新条目数量。清空缓存后，后续请求将重新选择渠道。",
+    "Save this rule before clearing its cache.": "请先保存此规则，再清空其缓存。",
+    "This rule shares its cache and cannot be cleared separately.": "此规则使用共享缓存，无法单独清空。",
+    "Email verification for registration is disabled": "注册邮箱验证已关闭",
+    "If this email is available for registration, we will send a verification code.": "如果该邮箱可用于注册，我们会发送验证码。",
+    "If this email is registered, we will send a password reset link.": "如果该邮箱已注册，我们会发送密码重置链接。"
   }
 }

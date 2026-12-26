@@ -49,9 +49,7 @@ func requestArchiveCollectorFromContext(ctx context.Context) *requestArchiveColl
 	return collector
 }
 
-// RecordUpstreamError stores the non-2xx upstream response of an attempt for
-// the failed-request archive. Callers outside this package (task submissions)
-// use this; relay handlers in this package call the collector directly.
+// 记录当前尝试的上游错误响应或流内错误帧，由最终失败路径决定是否归档。
 func RecordUpstreamError(c *gin.Context, statusCode int, contentType string, body []byte) {
 	if c == nil || c.Request == nil {
 		return
@@ -88,8 +86,7 @@ func ResetUpstreamErrorCapture(c *gin.Context) {
 	col.upstreamBody = nil
 }
 
-// upstreamError returns the last upstream non-2xx response and whether one was
-// captured at all.
+// upstreamError 返回本次尝试捕获的上游错误，未捕获时首个返回值为 false。
 func (col *requestArchiveCollector) upstreamError() (bool, int, string, []byte) {
 	if col == nil {
 		return false, 0, "", nil
