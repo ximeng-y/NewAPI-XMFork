@@ -23,7 +23,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -98,7 +97,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			upstreamURLs := common.UpstreamAddresses(c)
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				writeRelayStreamError(c, relayFormat, newAPIError)
+				helper.StreamErrorData(c, relayFormat, newAPIError)
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
@@ -179,6 +178,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
+		relayInfo.UpstreamStreamError = nil
 		relayInfo.CacheUsage = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -222,7 +222,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError == nil {
-			service.MarkLowCacheAttemptSucceeded(relayInfo)
+			// 已交付的流可能已经结算并写出失败事件。此时只记录最终失败，
+			// 保持 newAPIError 为空，避免重复发送错误、退款或跨渠道重试。
+			if streamErr := relayInfo.UpstreamStreamError; streamErr != nil {
+				relayInfo.LastError = streamErr
+				service.MarkLowCacheAttemptFailed(relayInfo)
+				service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+				processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), streamErr, relayInfo, true)
+				return
+			}
+			status := relayInfo.StreamStatus.OutcomeSnapshot()
+			if status.Response == relaycommon.ResponseOutcomeFailed || status.ExpectsTerminal && !service.LowCacheArchiveResponseComplete(relayInfo) {
+				service.MarkLowCacheAttemptFailed(relayInfo)
+			} else {
+				service.MarkLowCacheAttemptSucceeded(relayInfo)
+			}
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
@@ -246,23 +260,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		retryLogStr := common.LogText("retry: %s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
 	}
-}
-
-func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	// 心跳提交响应头后，最终错误继续通过同一个流返回。
-	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
-	if status == nil {
-		status = relaycommon.NewStreamStatus()
-		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
-	}
-	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
-	upstreamURLs := common.UpstreamAddresses(c)
-	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
-		return
-	}
-	_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	helper.Done(c)
 }
 
 // CountClaudeTokens implements Anthropic's token-counting utility endpoint.

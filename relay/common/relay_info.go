@@ -192,6 +192,8 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+	// 上游流中的明确错误帧。即使已交付的内容需要结算，也要保留本次失败供归档。
+	UpstreamStreamError *types.NewAPIError
 	// CacheUsage 是本次 upstream 尝试在原生补零／估算／协议转换之前取得的缓存
 	// 读取证据，仅供低缓存留样判定使用。每次 retry 由 ResetCacheUsageEvidence 清空。
 	CacheUsage *CacheUsageEvidence
