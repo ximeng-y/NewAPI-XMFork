@@ -32,7 +32,12 @@ import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatModelName,
+  getTokensPerSecond,
+  logTokenName,
+  parseLogOther,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -196,11 +201,13 @@ export function CommonLogMobileCard<TData>(props: {
                   isStream={log.is_stream}
                   isTask={other?.is_task === true}
                   isSyncTask={other?.task_sync === true}
-                  tokensPerSecond={
-                    log.use_time > 0 && log.completion_tokens > 0
-                      ? log.completion_tokens / log.use_time
-                      : null
-                  }
+                  tokensPerSecond={getTokensPerSecond({
+                    useTimeSec: log.use_time,
+                    completionTokens: log.completion_tokens,
+                    isStream: log.is_stream,
+                    frtMs: other?.frt,
+                    durationMs: other?.duration_ms,
+                  })}
                   streamStatus={other?.stream_status}
                 />
               )}
@@ -209,6 +216,7 @@ export function CommonLogMobileCard<TData>(props: {
                   useTimeSec={log.use_time}
                   completionTokens={log.completion_tokens}
                   frtMs={other?.frt}
+                  durationMs={other?.duration_ms}
                   isStream={log.is_stream}
                   indicator='dot'
                   compact
