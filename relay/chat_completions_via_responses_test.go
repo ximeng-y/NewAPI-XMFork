@@ -245,7 +245,7 @@ func TestTextRequestViaResponsesPreservesFlatCustomTool(t *testing.T) {
 
 	rawBody := []byte(`{"model":"gpt-test","messages":[{"role":"user","content":"edit"}],"tools":[` + flatTool + `],"tool_choice":` + flatChoice + `}`)
 	var ingressReq dto.GeneralOpenAIRequest
-	require.NoError(t, common.UnmarshalNoCopy(rawBody, &ingressReq))
+	require.NoError(t, common.Unmarshal(rawBody, &ingressReq))
 	// TextHelper deep-copies the ingress request before every attempt.
 	request, err := common.DeepCopy(&ingressReq)
 	require.NoError(t, err)
