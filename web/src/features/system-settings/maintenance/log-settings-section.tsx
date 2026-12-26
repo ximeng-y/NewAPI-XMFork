@@ -385,7 +385,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'Total disk space taken by saved diagnosis packages. Once it is reached, new samples are skipped and existing ones are kept until they expire. A separate temporary buffer, capped at 128 MiB or this limit if smaller, keeps recent requests for comparison.'
+                        'Saved diagnosis packages may temporarily exceed this limit. The oldest UTC day is reclaimed first; when only today remains, the five oldest packages are reclaimed at a time until usage is no longer over the limit. A separate temporary buffer, capped at 128 MiB or this limit if smaller, keeps recent requests for comparison.'
                       )}
                     </FormDescription>
                     <FormMessage />
